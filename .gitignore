@@ -1,0 +1,4 @@
+.env
+state-fee-harvester.json
+tick.log
+*.log

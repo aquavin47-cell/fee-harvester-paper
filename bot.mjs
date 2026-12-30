@@ -1,0 +1,759 @@
+// Fee Harvester — paper bot DLMM (PAPER, dry-run, tanpa wallet/key/uang).
+// Desain dari analisis lessons.json Meridian 25-30 Des 2026:
+// gate fee/activeTVL >= 0,6% adalah pembeda utama profit vs rugi.
+// Verdict memakai model fee active-bin (konservatif), bukan whole-deposit.
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const numEnv = (k, d) => {
+  const v = Number(process.env[k]);
+  return Number.isFinite(v) ? v : d;
+};
+
+export const CFG = {
+  // modal & ukuran
+  initialSol: numEnv("FH_INITIAL_SOL", 4),
+  positionSol: numEnv("FH_POSITION_SOL", 1.5),
+  maxPositions: numEnv("FH_MAX_POSITIONS", 2),
+  totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 3.2),
+  // entry gate
+  feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 0.6),
+  activeTvlMinUsd: numEnv("FH_ACTIVE_TVL_MIN_USD", 3_000),
+  activeTvlMaxUsd: numEnv("FH_ACTIVE_TVL_MAX_USD", 20_000),
+  mcapMinUsd: numEnv("FH_MCAP_MIN_USD", 100_000),
+  mcapMaxUsd: numEnv("FH_MCAP_MAX_USD", 1_000_000),
+  vol30MinUsd: numEnv("FH_VOL30_MIN_USD", 2_000),
+  swap30Min: numEnv("FH_SWAP30_MIN", 30),
+  volatilityMin: numEnv("FH_VOLATILITY_MIN", 3),
+  volatilityMax: numEnv("FH_VOLATILITY_MAX", 6),
+  botsMaxPct: numEnv("FH_BOTS_MAX_PCT", 35),
+  // range bid-ask satu sisi SOL di bawah harga
+  binsMin: numEnv("FH_BINS_MIN", 25),
+  binsMax: numEnv("FH_BINS_MAX", 69),
+  // exit
+  trailingTpPct: numEnv("FH_TRAILING_TP_PCT", 5),
+  trailingArmPct: numEnv("FH_TRAILING_ARM_PCT", 3),
+  trailingDropPct: numEnv("FH_TRAILING_DROP_PCT", 1.5),
+  stopLossPct: numEnv("FH_STOP_LOSS_PCT", -12),
+  feeDeadPct: numEnv("FH_FEE_DEAD_PCT", 0.15),
+  feeDeadTicks: numEnv("FH_FEE_DEAD_TICKS", 2),
+  feeDeadMinHoldMin: numEnv("FH_FEE_DEAD_MIN_HOLD_MIN", 20),
+  oorAboveMaxMin: numEnv("FH_OOR_ABOVE_MAX_MIN", 30),
+  timestopReviewMin: numEnv("FH_TIMESTOP_REVIEW_MIN", 120),
+  timestopExtendFeePct: numEnv("FH_TIMESTOP_EXTEND_FEE_PCT", 0.6),
+  timestopCloseFeePct: numEnv("FH_TIMESTOP_CLOSE_FEE_PCT", 0.3),
+  maxHoldMin: numEnv("FH_MAX_HOLD_MIN", 240),
+  // re-entry
+  reentryCooldownMin: numEnv("FH_REENTRY_COOLDOWN_MIN", 30),
+  dumpNoReentryPct: numEnv("FH_DUMP_NO_REENTRY_PCT", 15),
+  dumpNoReentryMin: numEnv("FH_DUMP_NO_REENTRY_MIN", 60),
+  // biaya
+  openCostSol: numEnv("FH_OPEN_COST_SOL", 0.002),
+  closeCostSol: numEnv("FH_CLOSE_COST_SOL", 0.002),
+  swapCostPct: numEnv("FH_SWAP_COST_PCT", 0.5),
+  // verdict
+  verdictCloses: numEnv("FH_VERDICT_CLOSES", 100),
+  verdictDays: numEnv("FH_VERDICT_DAYS", 14),
+  // runtime
+  port: numEnv("FH_PORT", 8793),
+  statePath: process.env.FH_STATE_PATH ||
+    path.join(HERE, "state-fee-harvester.json"),
+  maxAccrualMin: numEnv("FH_MAX_ACCRUAL_MIN", 10),
+};
+
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+const STABLE_MINTS = new Set([
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+]);
+const STABLE_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USD1", "USDG",
+  "FDUSD", "DAI", "USDS", "USDE", "USDY", "UXD", "CASH", "USDC.E", "USDT.E"]);
+const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export const num = (v) => {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
+async function fetchJson(url, timeoutMs = 20000) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error("HTTP " + res.status + " " + url.split("?")[0]);
+  return res.json();
+}
+
+// ------------------------------------------------------------ discovery
+// Endpoint & field sama persis dengan bot alert trenches:
+// pool-discovery-api.datapi.meteora.ag, timeframe=30m,
+// fee_active_tvl_ratio (%), active_tvl, volatility, pool_price_change_pct.
+export function meteoraPool(p) {
+  const x = p.token_x, y = p.token_y;
+  const swapped = x?.address === SOL_MINT &&
+    Boolean(y?.address) && y.address !== SOL_MINT;
+  const base = swapped ? y : x;
+  const quote = swapped ? x : y;
+  const chg = num(p.pool_price_change_pct);
+  const price30m = swapped && chg !== null && chg > -100
+    ? (1 / (1 + chg / 100) - 1) * 100 : chg;
+  const basePriceUsd = num(base?.price);
+  const solPriceUsd = num(quote?.price);
+  return {
+    token: base?.address || null,
+    symbol: base?.symbol || null,
+    pool: p.pool_address || null,
+    poolType: p.pool_type || null,
+    pairSol: quote?.address === SOL_MINT &&
+      base?.address !== SOL_MINT && !STABLE_MINTS.has(base?.address),
+    stable: STABLE_MINTS.has(base?.address) ||
+      STABLE_SYMBOLS.has(String(base?.symbol || "").toUpperCase()),
+    blacklisted: p.is_blacklisted === true,
+    tvl: num(p.tvl),
+    activeTvl: num(p.active_tvl),
+    feeRatioPct: num(p.fee_active_tvl_ratio),
+    vol30m: num(p.volume),
+    swap30m: num(p.swap_count),
+    fee30mUsd: num(p.fee),
+    volatility30m: num(p.volatility),
+    price30m,
+    binStep: num(p.dlmm_params?.bin_step),
+    mcap: num(base?.market_cap) || num(base?.fdv),
+    holders: num(base?.holders),
+    organicScore: num(base?.organic_score),
+    mintAuthority: typeof base?.has_mint_authority === "boolean"
+      ? base.has_mint_authority : null,
+    freezeAuthority: typeof base?.has_freeze_authority === "boolean"
+      ? base.has_freeze_authority : null,
+    botsPct: null,
+    // Harga token dalam SOL dari pool yang sama (harga USD kedua sisi
+    // payload pool ini), bukan harga agregat pool lain.
+    priceSol: basePriceUsd !== null && solPriceUsd
+      ? basePriceUsd / solPriceUsd : null,
+    poolCreatedAtMs: num(p.pool_created_at),
+  };
+}
+
+const DISCOVERY = "https://pool-discovery-api.datapi.meteora.ag/pools";
+export async function fetchPools(fetcher = fetchJson) {
+  const jobs = [
+    "pool_type=dlmm&&volume>=" + CFG.vol30MinUsd,
+    "pool_type=dlmm",
+  ];
+  const cats = ["trending", "new"];
+  const settled = await Promise.allSettled(jobs.map((f, i) =>
+    fetcher(DISCOVERY + "?page_size=200&timeframe=30m&category=" + cats[i] +
+      "&filter_by=" + encodeURIComponent(f))));
+  const byPool = new Map();
+  let ok = 0;
+  for (const r of settled) {
+    if (r.status !== "fulfilled") continue;
+    ok++;
+    for (const p of (Array.isArray(r.value?.data) ? r.value.data : [])) {
+      if (!p || typeof p !== "object") continue;
+      const c = meteoraPool(p);
+      if (!c.token || !MINT_RE.test(c.token) || !c.pool || c.blacklisted)
+        continue;
+      if (!byPool.has(c.pool)) byPool.set(c.pool, c);
+    }
+  }
+  if (!ok) return null;
+  return [...byPool.values()];
+}
+
+export async function fetchPoolByAddress(pool, fetcher = fetchJson) {
+  const data = await fetcher(DISCOVERY +
+    "?page_size=5&timeframe=30m&category=trending&filter_by=" +
+    encodeURIComponent("pool_address=" + pool));
+  const p = (Array.isArray(data?.data) ? data.data : [])
+    .find((x) => x?.pool_address === pool);
+  return p ? meteoraPool(p) : null;
+}
+
+// Jupiter datapi untuk bots % + authority (sama seperti bot alert).
+export async function enrichJupiter(c, fetcher = fetchJson) {
+  try {
+    const data = await fetcher("https://datapi.jup.ag/v1/assets/search?query=" +
+      encodeURIComponent(c.token), 12000);
+    const t = (Array.isArray(data) ? data : [data])
+      .find((x) => x?.id === c.token);
+    if (!t) return c;
+    const a = t.audit || {};
+    if (typeof a.mintAuthorityDisabled === "boolean")
+      c.mintAuthority = !a.mintAuthorityDisabled;
+    if (typeof a.freezeAuthorityDisabled === "boolean")
+      c.freezeAuthority = !a.freezeAuthorityDisabled;
+    c.botsPct = num(a.botHoldersPercentage) ?? c.botsPct;
+    if (c.mcap === null) c.mcap = num(t.mcap) || num(t.fdv);
+  } catch { /* bots/authority tetap tidak terukur */ }
+  return c;
+}
+
+// ----------------------------------------------------------------- gate
+// Mengembalikan daftar alasan penolakan; kosong = lolos.
+// Data hilang untuk fee/TVL/mcap/volatilitas/harga/bin_step = tolak.
+export function gateRejects(c, cfg = CFG) {
+  const r = [];
+  if (c.poolType !== "dlmm") r.push("bukan DLMM klasik");
+  if (!c.pairSol || c.stable) r.push("bukan pair token/SOL");
+  if (c.feeRatioPct === null) r.push("fee/activeTVL tidak terukur");
+  else if (c.feeRatioPct < cfg.feeRatioMinPct)
+    r.push("fee/activeTVL " + c.feeRatioPct.toFixed(3) + "% < " +
+      cfg.feeRatioMinPct + "%");
+  if (c.activeTvl === null) r.push("activeTVL tidak terukur");
+  else if (c.activeTvl < cfg.activeTvlMinUsd ||
+      c.activeTvl > cfg.activeTvlMaxUsd)
+    r.push("activeTVL $" + Math.round(c.activeTvl) + " di luar $" +
+      cfg.activeTvlMinUsd + "-" + cfg.activeTvlMaxUsd);
+  if (c.mcap === null) r.push("mcap tidak terukur");
+  else if (c.mcap < cfg.mcapMinUsd || c.mcap > cfg.mcapMaxUsd)
+    r.push("mcap $" + Math.round(c.mcap) + " di luar $" +
+      cfg.mcapMinUsd + "-" + cfg.mcapMaxUsd);
+  if (c.volatility30m === null) r.push("volatilitas tidak terukur");
+  else if (c.volatility30m < cfg.volatilityMin ||
+      c.volatility30m > cfg.volatilityMax)
+    r.push("volatilitas " + c.volatility30m.toFixed(2) + " di luar " +
+      cfg.volatilityMin + "-" + cfg.volatilityMax);
+  if (c.vol30m === null || c.vol30m < cfg.vol30MinUsd)
+    r.push("vol30 $" + Math.round(c.vol30m || 0) + " < $" + cfg.vol30MinUsd);
+  if (c.swap30m === null || c.swap30m < cfg.swap30Min)
+    r.push("swap30 " + (c.swap30m ?? "?") + " < " + cfg.swap30Min);
+  if (c.priceSol === null || c.priceSol <= 0)
+    r.push("harga pool tidak terukur");
+  if (c.binStep === null || c.binStep <= 0)
+    r.push("bin step tidak terukur");
+  if (c.mintAuthority === true || c.freezeAuthority === true)
+    r.push("mint/freeze authority AKTIF");
+  if (c.botsPct !== null && c.botsPct > cfg.botsMaxPct)
+    r.push("bots (Jupiter) " + c.botsPct.toFixed(1) + "% > " +
+      cfg.botsMaxPct + "%");
+  return r;
+}
+
+// ------------------------------------------------------- simulasi posisi
+// Bid-ask satu sisi SOL di bawah harga: bobot bin naik menjauhi harga
+// (w_i sebanding i+1, i=0 bin teratas tepat di bawah harga entry).
+export function binsBelow(volatility, cfg = CFG) {
+  const n = Math.round(volatility * 10);
+  return Math.max(cfg.binsMin, Math.min(cfg.binsMax, n));
+}
+export function binWeights(n) {
+  const raw = Array.from({ length: n }, (_, i) => i + 1);
+  const sum = raw.reduce((a, b) => a + b, 0);
+  return raw.map((w) => w / sum);
+}
+// Harga relatif bin i terhadap harga entry (bin step dalam bps).
+export const binRelPrice = (i, binStep) =>
+  Math.pow(1 + binStep / 10000, -(i + 1));
+// Nilai harga posisi (faktor terhadap deposit) pada harga relatif q.
+// Bin yang sudah dilewati harga turun berubah jadi token.
+export function priceValueFactor(q, n, binStep) {
+  const w = binWeights(n);
+  let v = 0;
+  for (let i = 0; i < n; i++)
+    v += w[i] * Math.min(1, q / binRelPrice(i, binStep));
+  return v;
+}
+// Porsi nilai posisi yang berbentuk token (kena biaya swap saat close).
+export function tokenValueFactor(q, n, binStep) {
+  const w = binWeights(n);
+  let v = 0;
+  for (let i = 0; i < n; i++)
+    if (q < binRelPrice(i, binStep)) v += w[i] * (q / binRelPrice(i, binStep));
+  return v;
+}
+// Bobot bin aktif pada harga relatif q; 0 bila di luar range.
+export function activeBinWeight(q, n, binStep) {
+  if (q >= 1) return 0;
+  const w = binWeights(n);
+  for (let i = 0; i < n; i++)
+    if (q >= binRelPrice(i, binStep)) return w[i];
+  return 0; // di bawah range
+}
+// Fee satu interval, dua model. ratePct = fee/activeTVL % per 30 menit.
+export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep) {
+  if (ratePct === null || dtMin <= 0 || q >= 1)
+    return { whole: 0, activeBin: 0 };
+  const base = depositSol * (ratePct / 100) * (dtMin / 30);
+  return { whole: base, activeBin: base * activeBinWeight(q, n, binStep) };
+}
+
+export function positionPnl(pos, q, cfg = CFG) {
+  const priceValue = pos.depositSol *
+    priceValueFactor(q, pos.bins, pos.binStep);
+  const tokenValue = pos.depositSol *
+    tokenValueFactor(q, pos.bins, pos.binStep);
+  const swapCost = tokenValue * (cfg.swapCostPct / 100);
+  const net = priceValue + pos.feeActiveBinSol - cfg.closeCostSol -
+    swapCost - pos.depositSol - cfg.openCostSol;
+  const netWhole = priceValue + pos.feeWholeSol - cfg.closeCostSol -
+    swapCost - pos.depositSol - cfg.openCostSol;
+  return {
+    priceValue, tokenValue, swapCost,
+    pricePnlSol: priceValue - pos.depositSol,
+    netSol: net, netPct: (net / pos.depositSol) * 100,
+    netWholeSol: netWhole, netWholePct: (netWhole / pos.depositSol) * 100,
+  };
+}
+
+// Keputusan exit murni, bisa diuji tanpa jaringan.
+export function exitReason(pos, snap, nowMs, cfg = CFG) {
+  const holdMin = (nowMs - pos.openedAtMs) / 60000;
+  const pnl = positionPnl(pos, snap.q, cfg);
+  if (pnl.netPct <= cfg.stopLossPct) return "stop-loss";
+  if (pos.peakPnlPct >= cfg.trailingTpPct &&
+      pnl.netPct <= pos.peakPnlPct - cfg.trailingDropPct)
+    return "trailing-tp";
+  if (pos.oorAboveSinceMs &&
+      nowMs - pos.oorAboveSinceMs >= cfg.oorAboveMaxMin * 60000)
+    return "oor-atas";
+  if (holdMin >= cfg.feeDeadMinHoldMin &&
+      pos.feeDeadStreak >= cfg.feeDeadTicks)
+    return "fee-mati";
+  if (holdMin >= cfg.maxHoldMin) return "maks-hold";
+  if (holdMin >= cfg.timestopReviewMin && !pos.timestopExtended) {
+    if (pnl.netPct <= 0 || snap.feeRatioPct === null ||
+        snap.feeRatioPct < cfg.timestopCloseFeePct)
+      return "timestop-120";
+    if (snap.feeRatioPct < cfg.timestopExtendFeePct)
+      return "timestop-120";
+  }
+  return null;
+}
+
+// ----------------------------------------------------------------- state
+export function freshState(nowMs) {
+  return {
+    version: 1, startedAtMs: nowMs, ticks: 0, stopped: null,
+    cashSol: CFG.initialSol, positions: [], closes: [],
+    cooldowns: {}, priceHistory: {}, lastScan: null,
+  };
+}
+function loadState(nowMs) {
+  try {
+    const s = JSON.parse(fs.readFileSync(CFG.statePath, "utf8"));
+    if (s && s.version === 1 && Array.isArray(s.positions)) return s;
+  } catch { /* state baru */ }
+  return freshState(nowMs);
+}
+function saveState(s) {
+  const tmp = CFG.statePath + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(s, null, 1));
+  fs.renameSync(tmp, CFG.statePath);
+}
+
+export function stats(closes, startedAtMs, nowMs) {
+  const v = closes.map((c) => c.netPct);
+  const wins = v.filter((x) => x > 0);
+  const losses = v.filter((x) => x < 0);
+  const grossWin = wins.reduce((a, b) => a + b, 0);
+  const grossLoss = -losses.reduce((a, b) => a + b, 0);
+  const days = Math.max((nowMs - startedAtMs) / 86400000, 1 / 24);
+  return {
+    closes: v.length,
+    winRatePct: v.length ? (wins.length / v.length) * 100 : null,
+    meanPct: v.length ? v.reduce((a, b) => a + b, 0) / v.length : null,
+    medianPct: v.length
+      ? [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)] : null,
+    profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
+    pacePerDay: v.length / days,
+    worstPct: v.length ? Math.min(...v) : null,
+    bestPct: v.length ? Math.max(...v) : null,
+  };
+}
+
+// ------------------------------------------------------------------ tick
+function recordPrice(state, c, nowMs) {
+  if (c.priceSol === null) return;
+  const h = state.priceHistory[c.pool] || [];
+  h.push([nowMs, c.priceSol]);
+  state.priceHistory[c.pool] =
+    h.filter(([t]) => nowMs - t <= 2 * 3600000).slice(-40);
+}
+function dumpLastHour(state, c, nowMs) {
+  const h = state.priceHistory[c.pool] || [];
+  const old = h.filter(([t]) => nowMs - t >= 50 * 60000).at(-1);
+  if (old && c.priceSol)
+    return (c.priceSol / old[1] - 1) * 100 <= -CFG.dumpNoReentryPct;
+  return c.price30m !== null && c.price30m <= -CFG.dumpNoReentryPct;
+}
+
+async function scanCandidates(fetcher) {
+  const pools = await fetchPools(fetcher);
+  if (pools === null) return null;
+  const dlmmSol = pools.filter((c) =>
+    c.poolType === "dlmm" && c.pairSol && !c.stable);
+  // Enrich Jupiter hanya yang lolos gate pool, hemat request.
+  const prelim = dlmmSol.filter((c) => gateRejects(c).length === 0);
+  for (const c of prelim.slice(0, 20)) await enrichJupiter(c, fetcher);
+  const evaluated = dlmmSol.map((c) => ({ c, rejects: gateRejects(c) }));
+  const passed = evaluated.filter((e) => e.rejects.length === 0)
+    .map((e) => e.c)
+    .sort((a, b) => b.feeRatioPct - a.feeRatioPct);
+  return { scanned: pools.length, dlmmSol: dlmmSol.length, evaluated, passed };
+}
+
+function nearestRejects(evaluated) {
+  const byGate = new Map();
+  for (const e of evaluated) {
+    if (e.rejects.length !== 1) continue;
+    const gate = e.rejects[0].split(" ")[0];
+    if (!byGate.has(gate)) byGate.set(gate, e);
+  }
+  return [...byGate.values()].slice(0, 8)
+    .map((e) => (e.c.symbol || "?") + ": " + e.rejects[0] +
+      " (fee " + (e.c.feeRatioPct?.toFixed(3) ?? "?") +
+      "%, aTVL $" + Math.round(e.c.activeTvl || 0) +
+      ", mcap $" + Math.round(e.c.mcap || 0) +
+      ", vol " + (e.c.volatility30m?.toFixed(2) ?? "?") + ")");
+}
+
+export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
+  const state = loadState(nowMs);
+  state.ticks++;
+  const log = [];
+  const scan = await scanCandidates(fetcher);
+  if (scan === null) {
+    log.push("scan gagal: discovery tidak menjawab, tick dilewati");
+    saveState(state);
+    return { state, log };
+  }
+  const byPool = new Map(scan.evaluated.map((e) => [e.c.pool, e.c]));
+  for (const c of byPool.values()) recordPrice(state, c, nowMs);
+  state.lastScan = {
+    atMs: nowMs, scanned: scan.scanned, dlmmSol: scan.dlmmSol,
+    passed: scan.passed.length,
+    passedSymbols: scan.passed.map((c) => c.symbol),
+  };
+
+  // Update posisi terbuka: harga pool sama, fee accrual, exit.
+  const stillOpen = [];
+  for (const pos of state.positions) {
+    let snap = byPool.get(pos.pool);
+    if (!snap) {
+      try { snap = await fetchPoolByAddress(pos.pool, fetcher); }
+      catch { snap = null; }
+    }
+    if (!snap || snap.priceSol === null) {
+      pos.staleTicks = (pos.staleTicks || 0) + 1;
+      log.push(pos.symbol + ": harga pool tidak terbaca, posisi ditahan");
+      stillOpen.push(pos);
+      continue;
+    }
+    const q = snap.priceSol / pos.entryPriceSol;
+    const dtMin = Math.min(
+      (nowMs - pos.lastTickMs) / 60000, CFG.maxAccrualMin);
+    const fee = feeAccrual(pos.depositSol, snap.feeRatioPct, dtMin,
+      q, pos.bins, pos.binStep);
+    pos.feeWholeSol += fee.whole;
+    pos.feeActiveBinSol += fee.activeBin;
+    pos.lastTickMs = nowMs;
+    pos.lastQ = q;
+    pos.lastFeeRatioPct = snap.feeRatioPct;
+    if (snap.feeRatioPct !== null && snap.feeRatioPct < CFG.feeDeadPct)
+      pos.feeDeadStreak = (pos.feeDeadStreak || 0) + 1;
+    else pos.feeDeadStreak = 0;
+    if (q >= 1) pos.oorAboveSinceMs = pos.oorAboveSinceMs || nowMs;
+    else pos.oorAboveSinceMs = null;
+    const pnl = positionPnl(pos, q);
+    pos.peakPnlPct = Math.max(pos.peakPnlPct || -Infinity, pnl.netPct);
+    const holdMin = (nowMs - pos.openedAtMs) / 60000;
+    if (holdMin >= CFG.timestopReviewMin && !pos.timestopExtended &&
+        pnl.netPct > 0 && snap.feeRatioPct !== null &&
+        snap.feeRatioPct >= CFG.timestopExtendFeePct) {
+      pos.timestopExtended = true;
+      log.push(pos.symbol + ": timestop 120 lolos perpanjangan ke 240");
+    }
+    const reason = state.stopped ? "total-stop" :
+      exitReason(pos, { q, feeRatioPct: snap.feeRatioPct }, nowMs);
+    if (!reason) { stillOpen.push(pos); continue; }
+    const proceeds = pnl.priceValue + pos.feeActiveBinSol -
+      CFG.closeCostSol - pnl.swapCost;
+    state.cashSol += proceeds;
+    const close = {
+      symbol: pos.symbol, token: pos.token, pool: pos.pool,
+      openedAtMs: pos.openedAtMs, closedAtMs: nowMs,
+      holdMin: Math.round(holdMin * 10) / 10, reason,
+      depositSol: pos.depositSol, bins: pos.bins, binStep: pos.binStep,
+      entryFeeRatioPct: pos.entryFeeRatioPct,
+      entryActiveTvl: pos.entryActiveTvl, entryMcap: pos.entryMcap,
+      entryVolatility: pos.entryVolatility,
+      exitQ: q,
+      pricePnlSol: pnl.pricePnlSol,
+      feeActiveBinSol: pos.feeActiveBinSol,
+      feeWholeSol: pos.feeWholeSol,
+      costsSol: CFG.openCostSol + CFG.closeCostSol + pnl.swapCost,
+      netSol: pnl.netSol, netPct: pnl.netPct,
+      netWholeSol: pnl.netWholeSol, netWholePct: pnl.netWholePct,
+    };
+    state.closes.push(close);
+    const dump = dumpLastHour(state, snap, nowMs);
+    state.cooldowns[pos.pool] = {
+      untilMs: nowMs + (dump ? CFG.dumpNoReentryMin
+        : CFG.reentryCooldownMin) * 60000,
+      lastCloseNetPct: pnl.netPct, dump,
+    };
+    log.push("CLOSE " + pos.symbol + " " + reason + " net " +
+      pnl.netPct.toFixed(2) + "% (harga " +
+      pnl.pricePnlSol.toFixed(4) + " SOL, fee aktif " +
+      pos.feeActiveBinSol.toFixed(4) + ", fee whole " +
+      pos.feeWholeSol.toFixed(4) + ")");
+  }
+  state.positions = stillOpen;
+
+  const equity = state.cashSol + state.positions.reduce((sum, pos) => {
+    const pnl = positionPnl(pos, pos.lastQ ?? 1);
+    return sum + pnl.priceValue + pos.feeActiveBinSol;
+  }, 0);
+  if (!state.stopped && equity <= CFG.totalStopSol) {
+    state.stopped = "total-stop equity " + equity.toFixed(3) + " SOL";
+    log.push("TOTAL STOP: equity " + equity.toFixed(3) + " SOL");
+  }
+  const verdictDone = state.closes.length >= CFG.verdictCloses ||
+    nowMs - state.startedAtMs >= CFG.verdictDays * 86400000;
+  if (verdictDone && !state.stopped) {
+    state.stopped = "verdict tercapai (" + state.closes.length +
+      " close), entry baru berhenti";
+    log.push(state.stopped);
+  }
+
+  // Entry baru.
+  if (!state.stopped) {
+    for (const c of scan.passed) {
+      if (state.positions.length >= CFG.maxPositions) break;
+      if (state.positions.some((p) => p.pool === c.pool)) continue;
+      const cd = state.cooldowns[c.pool];
+      if (cd && nowMs < cd.untilMs) continue;
+      if (cd && cd.lastCloseNetPct <= 0 &&
+          nowMs - cd.untilMs < CFG.reentryCooldownMin * 60000) {
+        // Close sebelumnya rugi: tunggu satu cooldown lagi.
+        continue;
+      }
+      if (dumpLastHour(state, c, nowMs)) {
+        state.cooldowns[c.pool] = {
+          untilMs: nowMs + CFG.dumpNoReentryMin * 60000,
+          lastCloseNetPct: cd?.lastCloseNetPct ?? null, dump: true,
+        };
+        log.push("SKIP " + c.symbol + ": dump >= " +
+          CFG.dumpNoReentryPct + "%/jam, no-reentry");
+        continue;
+      }
+      if (state.cashSol < CFG.positionSol + CFG.openCostSol) break;
+      state.cashSol -= CFG.positionSol + CFG.openCostSol;
+      const pos = {
+        symbol: c.symbol, token: c.token, pool: c.pool,
+        depositSol: CFG.positionSol,
+        bins: binsBelow(c.volatility30m), binStep: c.binStep,
+        entryPriceSol: c.priceSol, openedAtMs: nowMs, lastTickMs: nowMs,
+        entryFeeRatioPct: c.feeRatioPct, entryActiveTvl: c.activeTvl,
+        entryMcap: c.mcap, entryVolatility: c.volatility30m,
+        feeWholeSol: 0, feeActiveBinSol: 0, feeDeadStreak: 0,
+        oorAboveSinceMs: null, peakPnlPct: -Infinity,
+        timestopExtended: false, lastQ: 1, lastFeeRatioPct: c.feeRatioPct,
+      };
+      state.positions.push(pos);
+      log.push("OPEN " + c.symbol + " " + CFG.positionSol +
+        " SOL, fee/aTVL " + c.feeRatioPct.toFixed(3) +
+        "%, aTVL $" + Math.round(c.activeTvl) + ", mcap $" +
+        Math.round(c.mcap) + ", vol " + c.volatility30m.toFixed(2) +
+        ", bins " + pos.bins + " step " + c.binStep);
+    }
+  }
+  saveState(state);
+  return { state, log, scan };
+}
+
+// --------------------------------------------------------------- dry-run
+export async function dryRun(fetcher = fetchJson) {
+  const scan = await scanCandidates(fetcher);
+  if (scan === null) return "scan gagal: discovery tidak menjawab";
+  const gateCounts = new Map();
+  for (const e of scan.evaluated)
+    for (const r of e.rejects) {
+      const g = r.split(" ")[0];
+      gateCounts.set(g, (gateCounts.get(g) || 0) + 1);
+    }
+  const lines = [
+    "PAPER dry-run fee-harvester",
+    "discan: " + scan.scanned + " pool, DLMM token/SOL: " + scan.dlmmSol,
+    "lolos gate: " + scan.passed.length,
+    ...scan.passed.map((c) => "  LOLOS " + c.symbol +
+      " fee/aTVL " + c.feeRatioPct.toFixed(3) + "%, aTVL $" +
+      Math.round(c.activeTvl) + ", mcap $" + Math.round(c.mcap) +
+      ", vol " + c.volatility30m.toFixed(2) + ", vol30 $" +
+      Math.round(c.vol30m) + ", swap30 " + c.swap30m +
+      ", bots " + (c.botsPct === null ? "?" : c.botsPct.toFixed(1) + "%")),
+    "penolakan per gate: " + [...gateCounts.entries()]
+      .map(([g, n]) => g + "=" + n).join(", "),
+    "penolakan terdekat (gagal satu gate):",
+    ...nearestRejects(scan.evaluated).map((s) => "  " + s),
+  ];
+  return lines.join("\n");
+}
+
+// --------------------------------------------------------------- miniapp
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
+    '"': "&quot;", "'": "&#39;" }[ch]));
+export function dashboardHtml(state, nowMs = Date.now()) {
+  const st = stats(state.closes, state.startedAtMs, nowMs);
+  const equity = state.cashSol + state.positions.reduce((sum, pos) => {
+    const pnl = positionPnl(pos, pos.lastQ ?? 1);
+    return sum + pnl.priceValue + pos.feeActiveBinSol;
+  }, 0);
+  const fmt = (v, d = 2) => v === null || v === undefined
+    ? "?" : Number(v).toFixed(d);
+  const posRows = state.positions.map((pos) => {
+    const pnl = positionPnl(pos, pos.lastQ ?? 1);
+    return "<tr><td>" + esc(pos.symbol) + "</td><td>" +
+      fmt(pos.depositSol) + " SOL</td><td>" +
+      fmt((nowMs - pos.openedAtMs) / 60000, 0) + " mnt</td><td>" +
+      fmt(pnl.netPct) + "%</td><td>fee aktif " +
+      fmt(pos.feeActiveBinSol, 4) + " / whole " +
+      fmt(pos.feeWholeSol, 4) + " SOL</td></tr>";
+  }).join("");
+  const closeRows = state.closes.slice(-15).reverse().map((c) =>
+    "<tr><td>" + esc(c.symbol) + "</td><td>" + esc(c.reason) +
+    "</td><td>" + fmt(c.holdMin, 0) + " mnt</td><td>" +
+    fmt(c.netPct) + "%</td><td>harga " + fmt(c.pricePnlSol, 4) +
+    ", fee " + fmt(c.feeActiveBinSol, 4) + ", biaya " +
+    fmt(c.costsSol, 4) + " SOL</td></tr>").join("");
+  return "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\">" +
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+    "<meta http-equiv=\"refresh\" content=\"60\">" +
+    "<title>Fee Harvester PAPER</title><style>" +
+    "body{font-family:system-ui;margin:16px;background:#111;color:#eee}" +
+    "table{border-collapse:collapse;width:100%;margin:8px 0}" +
+    "td,th{border:1px solid #444;padding:6px;text-align:left}" +
+    ".paper{background:#b58900;color:#000;font-weight:700;padding:8px}" +
+    "</style></head><body><div class=\"paper\">PAPER — dry-run, " +
+    "tanpa uang, tanpa wallet</div><h1>Fee Harvester</h1>" +
+    "<p>Equity (model active-bin): <b>" + fmt(equity, 3) +
+    " SOL</b> · kas " + fmt(state.cashSol, 3) + " SOL · posisi " +
+    state.positions.length + "/" + CFG.maxPositions +
+    (state.stopped ? " · STOP: " + esc(state.stopped) : "") + "</p>" +
+    "<p>Close " + st.closes + " · winrate " + fmt(st.winRatePct, 1) +
+    "% · mean " + fmt(st.meanPct, 3) + "% · PF " +
+    fmt(st.profitFactor) + " · pace " + fmt(st.pacePerDay, 1) +
+    " close/hari · worst " + fmt(st.worstPct) + "%</p>" +
+    "<p>Scan terakhir: " + (state.lastScan
+      ? state.lastScan.scanned + " pool, lolos " + state.lastScan.passed +
+        " (" + esc(state.lastScan.passedSymbols.join(", ")) + ")"
+      : "belum ada") + "</p>" +
+    "<h2>Posisi terbuka</h2><table>" + (posRows ||
+      "<tr><td>tidak ada</td></tr>") + "</table>" +
+    "<h2>Close terakhir</h2><table>" + (closeRows ||
+      "<tr><td>belum ada</td></tr>") + "</table></body></html>";
+}
+function serve() {
+  const server = http.createServer((req, res) => {
+    const state = loadState(Date.now());
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(dashboardHtml(state));
+  });
+  server.listen(CFG.port, () =>
+    console.log("fee-harvester PAPER miniapp port " + CFG.port));
+}
+
+// -------------------------------------------------------------- self-test
+export function selfTest() {
+  let pass = 0, fail = 0;
+  const eq = (name, got, want) => {
+    const ok = typeof want === "number"
+      ? Math.abs(got - want) < 1e-9 : got === want;
+    if (ok) pass++; else { fail++; console.log("FAIL", name, got, want); }
+  };
+  const ok = (name, cond) => eq(name, Boolean(cond), true);
+  const good = {
+    poolType: "dlmm", pairSol: true, stable: false, feeRatioPct: 0.8,
+    activeTvl: 10000, mcap: 500000, volatility30m: 4.5, vol30m: 8000,
+    swap30m: 100, priceSol: 0.001, binStep: 100,
+    mintAuthority: false, freezeAuthority: false, botsPct: 10,
+  };
+  eq("gate lolos", gateRejects(good).length, 0);
+  ok("fee rendah ditolak",
+    gateRejects({ ...good, feeRatioPct: 0.59 }).length > 0);
+  ok("fee hilang ditolak",
+    gateRejects({ ...good, feeRatioPct: null }).length > 0);
+  ok("tvl besar ditolak",
+    gateRejects({ ...good, activeTvl: 50000 }).length > 0);
+  ok("mcap besar ditolak",
+    gateRejects({ ...good, mcap: 2000000 }).length > 0);
+  ok("authority aktif ditolak",
+    gateRejects({ ...good, mintAuthority: true }).length > 0);
+  ok("bots tinggi ditolak",
+    gateRejects({ ...good, botsPct: 60 }).length > 0);
+  ok("stable ditolak", gateRejects({ ...good, stable: true }).length > 0);
+  eq("bins clamp bawah", binsBelow(1), CFG.binsMin);
+  eq("bins clamp atas", binsBelow(20), CFG.binsMax);
+  eq("nilai di harga entry", priceValueFactor(1, 40, 100), 1);
+  ok("nilai turun saat harga turun",
+    priceValueFactor(0.9, 40, 100) < 1);
+  ok("nilai tidak nol di bawah range",
+    priceValueFactor(0.5, 40, 100) > 0);
+  eq("token factor di atas range", tokenValueFactor(1.05, 40, 100), 0);
+  const fee = feeAccrual(1.5, 0.6, 30, 0.99, 40, 100);
+  eq("fee whole 30mnt", fee.whole, 1.5 * 0.006);
+  ok("fee active-bin lebih kecil", fee.activeBin < fee.whole);
+  ok("fee active-bin positif in-range", fee.activeBin > 0);
+  eq("fee nol OOR atas", feeAccrual(1.5, 0.6, 30, 1.05, 40, 100).whole, 0);
+  const pos = {
+    depositSol: 1.5, bins: 40, binStep: 100, openedAtMs: 0,
+    feeWholeSol: 0, feeActiveBinSol: 0, peakPnlPct: 0,
+    feeDeadStreak: 0, oorAboveSinceMs: null, timestopExtended: false,
+  };
+  eq("belum exit", exitReason(pos, { q: 1, feeRatioPct: 0.8 }, 600000), null);
+  eq("timestop 120 rugi",
+    exitReason(pos, { q: 0.99, feeRatioPct: 0.8 }, 121 * 60000),
+    "timestop-120");
+  eq("maks hold",
+    exitReason({ ...pos, timestopExtended: true },
+      { q: 1, feeRatioPct: 0.8 }, 241 * 60000), "maks-hold");
+  eq("fee mati",
+    exitReason({ ...pos, feeDeadStreak: 2 },
+      { q: 1, feeRatioPct: 0.1 }, 30 * 60000), "fee-mati");
+  eq("stop loss",
+    exitReason(pos, { q: 0.6, feeRatioPct: 0.8 }, 30 * 60000),
+    "stop-loss");
+  const st = stats([{ netPct: 2 }, { netPct: -1 }, { netPct: 1 }], 0, 86400000);
+  eq("stats mean", st.meanPct, 2 / 3);
+  eq("stats PF", st.profitFactor, 3);
+  const pool = meteoraPool({
+    pool_address: "PoolX", pool_type: "dlmm", tvl: 12000,
+    active_tvl: 10000, fee_active_tvl_ratio: 0.8, volume: 9000,
+    swap_count: 120, volatility: 4.5, pool_price_change_pct: -5,
+    dlmm_params: { bin_step: 100 },
+    token_x: { address: "TokenMint1111111111111111111111111111111111",
+      symbol: "ABC", price: 0.06, market_cap: 500000,
+      has_mint_authority: false, has_freeze_authority: false },
+    token_y: { address: SOL_MINT, symbol: "SOL", price: 60 },
+  });
+  eq("meteora fee ratio", pool.feeRatioPct, 0.8);
+  eq("meteora harga SOL", pool.priceSol, 0.001);
+  ok("dashboard PAPER", dashboardHtml(freshState(0), 0).includes("PAPER"));
+  console.log("self-test: " + pass + " lulus, " + fail + " gagal");
+  return fail === 0;
+}
+
+// ------------------------------------------------------------------- main
+const isMain = process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const arg = process.argv[2] || "--tick";
+  if (arg === "--self-test") process.exit(selfTest() ? 0 : 1);
+  else if (arg === "--dry-run") console.log(await dryRun());
+  else if (arg === "--serve") serve();
+  else if (arg === "--tick") {
+    const { log } = await tick();
+    for (const line of log) console.log(new Date().toISOString(), line);
+    if (!log.length) console.log(new Date().toISOString(), "tick ok, tanpa aksi");
+  } else {
+    console.error("pakai: node bot.mjs --tick|--dry-run|--self-test|--serve");
+    process.exit(2);
+  }
+}
