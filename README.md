@@ -33,8 +33,8 @@ Analisis lessons.json Meridian 25–30 Des 2026, 82 close, mean
   bid-ask satu sisi SOL di bawah harga, bins_below dari
   volatilitas (clamp 25–69), bin step pool.
 - Harga entry/exit dari pool yang sama.
-- Fee dicatat dua model: whole-deposit dan active-bin slice.
-  **Verdict memakai active-bin** (konservatif). Whole-deposit
+- Fee dicatat dua model: whole-deposit dan terkalibrasi.
+  **Verdict memakai fee terkalibrasi 0,30x whole**, dari median faktor fee nyata Meridian 25-30 Des 2026 (n=41 bid_ask, median 0,296; hold>=30 median 0,402). Whole-deposit
   hanya pembanding, karena model itu melebih-lebihkan fee.
 - Exit: trailing TP (peak ≥ +5%, turun 1,5% dari peak),
   SL PnL −12%, fee mati (fee/activeTVL < 0,15% dua tick
@@ -47,7 +47,7 @@ Analisis lessons.json Meridian 25–30 Des 2026, 82 close, mean
   ekstra. Dump ≥ 15%/jam = no-reentry 60 menit.
 - Biaya: 0,002 SOL open, 0,002 SOL close, swap sisa token
   0,5%. PnL harga, fee, dan biaya dipisah di setiap close.
-- Catatan jujur: trailing TP +5% pada model active-bin
+- Catatan jujur: trailing TP +5% pada model terkalibrasi
   kemungkinan jarang tercapai; exit yang realistis bekerja
   adalah fee-mati, timestop, dan OOR. Itu disengaja dicatat
   di sini sebelum run, bukan ditemukan sesudahnya.
@@ -55,7 +55,7 @@ Analisis lessons.json Meridian 25–30 Des 2026, 82 close, mean
 ## Verdict (ditulis sebelum run)
 
 Run dinilai setelah **100 close atau 14 hari**, mana yang
-dulu. Lolos bila ketiganya terpenuhi pada model active-bin:
+dulu. Lolos bila ketiganya terpenuhi pada model terkalibrasi:
 
 - mean net per trade > 0
 - profit factor > 1,2

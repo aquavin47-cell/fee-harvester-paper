@@ -1,7 +1,7 @@
 // Fee Harvester — paper bot DLMM (PAPER, dry-run, tanpa wallet/key/uang).
 // Desain dari analisis lessons.json Meridian 25-30 Des 2026:
 // gate fee/activeTVL >= 0,6% adalah pembeda utama profit vs rugi.
-// Verdict memakai model fee active-bin (konservatif), bukan whole-deposit.
+// Verdict memakai model fee terkalibrasi 0,30x whole (median fee nyata Meridian), bukan whole-deposit.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -280,7 +280,7 @@ export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep) {
   if (ratePct === null || dtMin <= 0 || q >= 1)
     return { whole: 0, activeBin: 0 };
   const base = depositSol * (ratePct / 100) * (dtMin / 30);
-  return { whole: base, activeBin: base * activeBinWeight(q, n, binStep) };
+  return { whole: base, activeBin: base * 0.30 }; // kalibrasi fee nyata Meridian 25-30 Des: faktor median 0,296 (n=41 bid_ask)
 }
 
 export function positionPnl(pos, q, cfg = CFG) {
@@ -633,7 +633,7 @@ export function dashboardHtml(state, nowMs = Date.now()) {
     ".paper{background:#b58900;color:#000;font-weight:700;padding:8px}" +
     "</style></head><body><div class=\"paper\">PAPER — dry-run, " +
     "tanpa uang, tanpa wallet</div><h1>Fee Harvester</h1>" +
-    "<p>Equity (model active-bin): <b>" + fmt(equity, 3) +
+    "<p>Equity (fee terkalibrasi 0,30x): <b>" + fmt(equity, 3) +
     " SOL</b> · kas " + fmt(state.cashSol, 3) + " SOL · posisi " +
     state.positions.length + "/" + CFG.maxPositions +
     (state.stopped ? " · STOP: " + esc(state.stopped) : "") + "</p>" +
@@ -699,8 +699,8 @@ export function selfTest() {
   eq("token factor di atas range", tokenValueFactor(1.05, 40, 100), 0);
   const fee = feeAccrual(1.5, 0.6, 30, 0.99, 40, 100);
   eq("fee whole 30mnt", fee.whole, 1.5 * 0.006);
-  ok("fee active-bin lebih kecil", fee.activeBin < fee.whole);
-  ok("fee active-bin positif in-range", fee.activeBin > 0);
+  ok("fee kalibrasi lebih kecil", fee.activeBin < fee.whole);
+  ok("fee kalibrasi positif in-range", fee.activeBin > 0);
   eq("fee nol OOR atas", feeAccrual(1.5, 0.6, 30, 1.05, 40, 100).whole, 0);
   const pos = {
     depositSol: 1.5, bins: 40, binStep: 100, openedAtMs: 0,
