@@ -742,7 +742,9 @@ export function selfTest() {
 
 // ------------------------------------------------------------------- main
 const isMain = process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) ||
+    path.basename(process.argv[1]) === "bot.mjs" ||
+    process.env.pm_id !== undefined);
 if (isMain) {
   const arg = process.argv[2] || "--tick";
   if (arg === "--self-test") process.exit(selfTest() ? 0 : 1);
