@@ -46,6 +46,9 @@ export const CFG = {
   feeDeadTicks: numEnv("FH_FEE_DEAD_TICKS", 2),
   feeDeadMinHoldMin: numEnv("FH_FEE_DEAD_MIN_HOLD_MIN", 20),
   oorAboveMaxMin: numEnv("FH_OOR_ABOVE_MAX_MIN", 30),
+  rebalanceAfterMin: numEnv("FH_REBALANCE_AFTER_MIN", 15),
+  rebalanceMax: numEnv("FH_REBALANCE_MAX", 2),
+  rebalanceFeeMinPct: numEnv("FH_REBALANCE_FEE_MIN_PCT", 1.0),
   timestopReviewMin: numEnv("FH_TIMESTOP_REVIEW_MIN", 120),
   timestopExtendFeePct: numEnv("FH_TIMESTOP_EXTEND_FEE_PCT", 0.6),
   timestopCloseFeePct: numEnv("FH_TIMESTOP_CLOSE_FEE_PCT", 0.3),
@@ -490,6 +493,24 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     else pos.feeDeadStreak = 0;
     if (q >= 1) pos.oorAboveSinceMs = pos.oorAboveSinceMs || nowMs;
     else pos.oorAboveSinceMs = null;
+    const qBelow = binRelPrice(pos.bins - (pos.strategy === "spot_two" ? Math.floor(pos.bins/2) : 0) - 1, pos.binStep);
+    if (q < qBelow) pos.oorBelowSinceMs = pos.oorBelowSinceMs || nowMs;
+    else pos.oorBelowSinceMs = null;
+    const oorMs = Math.max(pos.oorAboveSinceMs ? nowMs - pos.oorAboveSinceMs : 0,
+      pos.oorBelowSinceMs ? nowMs - pos.oorBelowSinceMs : 0);
+    if (oorMs >= CFG.rebalanceAfterMin * 60000 &&
+        (pos.rebalances || 0) < CFG.rebalanceMax &&
+        snap.feeRatioPct !== null && snap.feeRatioPct >= CFG.rebalanceFeeMinPct) {
+      const before = positionPnl(pos, q);
+      pos.depositSol = Math.max(0.01, before.priceValue + pos.feeActiveBinSol - CFG.closeCostSol - CFG.openCostSol);
+      pos.entryPriceSol = snap.priceSol;
+      pos.feeWholeSol = 0; pos.feeActiveBinSol = 0;
+      pos.oorAboveSinceMs = null; pos.oorBelowSinceMs = null;
+      pos.rebalances = (pos.rebalances || 0) + 1;
+      pos.peakPnlPct = -Infinity;
+      log.push("REBALANCE " + pos.strategy + " " + pos.symbol + " ke-" + pos.rebalances + ", deposit baru " + pos.depositSol.toFixed(4) + " SOL");
+      stillOpen.push(pos); continue;
+    }
     const pnl = positionPnl(pos, q);
     pos.peakPnlPct = Math.max(pos.peakPnlPct || -Infinity, pnl.netPct);
     const holdMin = (nowMs - pos.openedAtMs) / 60000;
@@ -585,7 +606,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
         entryFeeRatioPct: c.feeRatioPct, entryActiveTvl: c.activeTvl,
         entryMcap: c.mcap, entryVolatility: c.volatility30m,
         feeWholeSol: 0, feeActiveBinSol: 0, feeDeadStreak: 0,
-        oorAboveSinceMs: null, peakPnlPct: -Infinity,
+        oorAboveSinceMs: null, oorBelowSinceMs: null, rebalances: 0, peakPnlPct: -Infinity,
         timestopExtended: false, lastQ: 1, lastFeeRatioPct: c.feeRatioPct,
       };
       state.positions.push(pos);
