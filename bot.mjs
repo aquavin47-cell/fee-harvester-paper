@@ -17,7 +17,7 @@ export const CFG = {
   // modal & ukuran
   initialSol: numEnv("FH_INITIAL_SOL", 6),
   positionSol: numEnv("FH_POSITION_SOL", 0.75),
-  maxPositions: numEnv("FH_MAX_POSITIONS", 8),
+  maxPositions: numEnv("FH_MAX_POSITIONS", 10),
   totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 4.8),
   // entry gate
   feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 1.0),
@@ -32,7 +32,7 @@ export const CFG = {
   botsMaxPct: numEnv("FH_BOTS_MAX_PCT", 30),
   holdersMin: numEnv("FH_HOLDERS_MIN", 300),
   holdersMax: numEnv("FH_HOLDERS_MAX", 2500),
-  price30mMaxPct: numEnv("FH_PRICE30M_MAX_PCT", 10),
+  price30mMaxPct: numEnv("FH_PRICE30M_MAX_PCT", 50),
   price30mMinPct: numEnv("FH_PRICE30M_MIN_PCT", -25),
   // range bid-ask satu sisi SOL di bawah harga
   binsMin: numEnv("FH_BINS_MIN", 25),
@@ -259,13 +259,13 @@ export function binsBelow(volatility, cfg = CFG) {
 }
 export function binWeights(n, shape = "bid_ask") {
   const raw = Array.from({ length: n }, (_, i) =>
-    shape === "spot" || shape === "spot_two" ? 1
+    shape === "spot" || shape === "spot_two" || shape === "spot30" ? 1
     : shape === "curve" ? n - i
     : i + 1);
   const sum = raw.reduce((a, b) => a + b, 0);
   return raw.map((w) => w / sum);
 }
-export const STRATEGIES = ["bid_ask", "spot", "curve", "spot_two"];
+export const STRATEGIES = ["bid_ask", "spot", "curve", "spot_two", "spot30"];
 // Harga relatif bin i terhadap harga entry (bin step dalam bps).
 export const binRelPrice = (i, binStep) =>
   Math.pow(1 + binStep / 10000, -(i + 1));
@@ -601,7 +601,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
       const pos = { strategy,
         symbol: c.symbol, token: c.token, pool: c.pool,
         depositSol: CFG.positionSol,
-        bins: binsBelow(c.volatility30m), binStep: c.binStep,
+        bins: strategy === "spot30" ? Math.max(10, Math.min(69, Math.ceil(Math.log(0.7) / Math.log(1 - c.binStep / 10000)))) : binsBelow(c.volatility30m), binStep: c.binStep, entryPrice30m: c.price30m,
         entryPriceSol: c.priceSol, openedAtMs: nowMs, lastTickMs: nowMs,
         entryFeeRatioPct: c.feeRatioPct, entryActiveTvl: c.activeTvl,
         entryMcap: c.mcap, entryVolatility: c.volatility30m,
