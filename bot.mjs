@@ -15,10 +15,10 @@ const numEnv = (k, d) => {
 
 export const CFG = {
   // modal & ukuran
-  initialSol: numEnv("FH_INITIAL_SOL", 4),
-  positionSol: numEnv("FH_POSITION_SOL", 1.5),
-  maxPositions: numEnv("FH_MAX_POSITIONS", 2),
-  totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 3.2),
+  initialSol: numEnv("FH_INITIAL_SOL", 6),
+  positionSol: numEnv("FH_POSITION_SOL", 0.75),
+  maxPositions: numEnv("FH_MAX_POSITIONS", 8),
+  totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 4.8),
   // entry gate
   feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 1.0),
   activeTvlMinUsd: numEnv("FH_ACTIVE_TVL_MIN_USD", 3_000),
@@ -254,29 +254,45 @@ export function binsBelow(volatility, cfg = CFG) {
   const n = Math.round(volatility * 10);
   return Math.max(cfg.binsMin, Math.min(cfg.binsMax, n));
 }
-export function binWeights(n) {
-  const raw = Array.from({ length: n }, (_, i) => i + 1);
+export function binWeights(n, shape = "bid_ask") {
+  const raw = Array.from({ length: n }, (_, i) =>
+    shape === "spot" || shape === "spot_two" ? 1
+    : shape === "curve" ? n - i
+    : i + 1);
   const sum = raw.reduce((a, b) => a + b, 0);
   return raw.map((w) => w / sum);
 }
+export const STRATEGIES = ["bid_ask", "spot", "curve", "spot_two"];
 // Harga relatif bin i terhadap harga entry (bin step dalam bps).
 export const binRelPrice = (i, binStep) =>
   Math.pow(1 + binStep / 10000, -(i + 1));
 // Nilai harga posisi (faktor terhadap deposit) pada harga relatif q.
 // Bin yang sudah dilewati harga turun berubah jadi token.
-export function priceValueFactor(q, n, binStep) {
-  const w = binWeights(n);
+export function priceValueFactor(q, n, binStep, shape = "bid_ask") {
+  const above = shape === "spot_two" ? Math.floor(n / 2) : 0;
+  const below = n - above;
+  const w = binWeights(n, shape);
   let v = 0;
-  for (let i = 0; i < n; i++)
+  for (let i = 0; i < below; i++)
     v += w[i] * Math.min(1, q / binRelPrice(i, binStep));
+  for (let j = 0; j < above; j++) {
+    const rel = Math.pow(1 + binStep / 10000, j + 1);
+    v += w[below + j] * Math.min(q, rel);
+  }
   return v;
 }
 // Porsi nilai posisi yang berbentuk token (kena biaya swap saat close).
-export function tokenValueFactor(q, n, binStep) {
-  const w = binWeights(n);
+export function tokenValueFactor(q, n, binStep, shape = "bid_ask") {
+  const above = shape === "spot_two" ? Math.floor(n / 2) : 0;
+  const below = n - above;
+  const w = binWeights(n, shape);
   let v = 0;
-  for (let i = 0; i < n; i++)
+  for (let i = 0; i < below; i++)
     if (q < binRelPrice(i, binStep)) v += w[i] * (q / binRelPrice(i, binStep));
+  for (let j = 0; j < above; j++) {
+    const rel = Math.pow(1 + binStep / 10000, j + 1);
+    if (q < rel) v += w[below + j] * q;
+  }
   return v;
 }
 // Bobot bin aktif pada harga relatif q; 0 bila di luar range.
@@ -288,8 +304,10 @@ export function activeBinWeight(q, n, binStep) {
   return 0; // di bawah range
 }
 // Fee satu interval, dua model. ratePct = fee/activeTVL % per 30 menit.
-export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep) {
-  if (ratePct === null || dtMin <= 0 || q >= 1 || q < binRelPrice(n - 1, binStep))
+export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep, shape = "bid_ask") {
+  const above = shape === "spot_two" ? Math.floor(n / 2) : 0;
+  const qMax = above ? Math.pow(1 + binStep / 10000, above) : 1;
+  if (ratePct === null || dtMin <= 0 || q >= qMax || q < binRelPrice(n - above - 1, binStep))
     return { whole: 0, activeBin: 0 };
   const base = depositSol * (ratePct / 100) * (dtMin / 30);
   return { whole: base, activeBin: base * 0.30 }; // kalibrasi fee nyata Meridian 25-30 Des: faktor median 0,296 (n=41 bid_ask)
@@ -297,9 +315,9 @@ export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep) {
 
 export function positionPnl(pos, q, cfg = CFG) {
   const priceValue = pos.depositSol *
-    priceValueFactor(q, pos.bins, pos.binStep);
+    priceValueFactor(q, pos.bins, pos.binStep, pos.strategy);
   const tokenValue = pos.depositSol *
-    tokenValueFactor(q, pos.bins, pos.binStep);
+    tokenValueFactor(q, pos.bins, pos.binStep, pos.strategy);
   const swapCost = tokenValue * (cfg.swapCostPct / 100);
   const net = priceValue + pos.feeActiveBinSol - cfg.closeCostSol -
     swapCost - pos.depositSol - cfg.openCostSol;
@@ -461,7 +479,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     const dtMin = Math.min(
       (nowMs - pos.lastTickMs) / 60000, CFG.maxAccrualMin);
     const fee = feeAccrual(pos.depositSol, snap.feeRatioPct, dtMin,
-      q, pos.bins, pos.binStep);
+      q, pos.bins, pos.binStep, pos.strategy);
     pos.feeWholeSol += fee.whole;
     pos.feeActiveBinSol += fee.activeBin;
     pos.lastTickMs = nowMs;
@@ -488,7 +506,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
       CFG.closeCostSol - pnl.swapCost;
     state.cashSol += proceeds;
     const close = {
-      symbol: pos.symbol, token: pos.token, pool: pos.pool,
+      symbol: pos.symbol, token: pos.token, pool: pos.pool, strategy: pos.strategy,
       openedAtMs: pos.openedAtMs, closedAtMs: nowMs,
       holdMin: Math.round(holdMin * 10) / 10, reason,
       depositSol: pos.depositSol, bins: pos.bins, binStep: pos.binStep,
@@ -555,9 +573,11 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
           CFG.dumpNoReentryPct + "%/jam, no-reentry");
         continue;
       }
+      for (const strategy of STRATEGIES) {
+      if (state.positions.length >= CFG.maxPositions) break;
       if (state.cashSol < CFG.positionSol + CFG.openCostSol) break;
       state.cashSol -= CFG.positionSol + CFG.openCostSol;
-      const pos = {
+      const pos = { strategy,
         symbol: c.symbol, token: c.token, pool: c.pool,
         depositSol: CFG.positionSol,
         bins: binsBelow(c.volatility30m), binStep: c.binStep,
@@ -569,11 +589,12 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
         timestopExtended: false, lastQ: 1, lastFeeRatioPct: c.feeRatioPct,
       };
       state.positions.push(pos);
-      log.push("OPEN " + c.symbol + " " + CFG.positionSol +
+      log.push("OPEN " + strategy + " " + c.symbol + " " + CFG.positionSol +
         " SOL, fee/aTVL " + c.feeRatioPct.toFixed(3) +
         "%, aTVL $" + Math.round(c.activeTvl) + ", mcap $" +
         Math.round(c.mcap) + ", vol " + c.volatility30m.toFixed(2) +
         ", bins " + pos.bins + " step " + c.binStep);
+      }
     }
   }
   saveState(state);
@@ -657,6 +678,8 @@ export function dashboardHtml(state, nowMs = Date.now()) {
       ? state.lastScan.scanned + " pool, lolos " + state.lastScan.passed +
         " (" + esc(state.lastScan.passedSymbols.join(", ")) + ")"
       : "belum ada") + "</p>" +
+    STRATEGIES.map((stg) => { const a = stats(state.closes.filter((c) => c.strategy === stg), state.startedAtMs, nowMs);
+      return "<p>" + stg + ": close " + a.closes + " · winrate " + fmt(a.winRatePct,1) + "% · mean " + fmt(a.meanPct,3) + "% · PF " + fmt(a.profitFactor) + "</p>"; }).join("") +
     "<h2>Posisi terbuka</h2><table>" + (posRows ||
       "<tr><td>tidak ada</td></tr>") + "</table>" +
     "<h2>Close terakhir</h2><table>" + (closeRows ||
