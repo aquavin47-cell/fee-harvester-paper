@@ -17,7 +17,7 @@ export const CFG = {
   // modal & ukuran
   initialSol: numEnv("FH_INITIAL_SOL", 6),
   positionSol: numEnv("FH_POSITION_SOL", 0.75),
-  maxPositions: numEnv("FH_MAX_POSITIONS", 10),
+  maxPositions: numEnv("FH_MAX_POSITIONS", 12),
   totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 4.8),
   // entry gate
   feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 1.0),
@@ -265,7 +265,7 @@ export function binWeights(n, shape = "bid_ask") {
   const sum = raw.reduce((a, b) => a + b, 0);
   return raw.map((w) => w / sum);
 }
-export const STRATEGIES = ["bid_ask", "spot", "curve", "spot_two", "spot30"];
+export const STRATEGIES = ["bid_ask", "spot", "curve", "spot_two", "spot30", "ba_flip"];
 // Harga relatif bin i terhadap harga entry (bin step dalam bps).
 export const binRelPrice = (i, binStep) =>
   Math.pow(1 + binStep / 10000, -(i + 1));
@@ -318,9 +318,9 @@ export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep, shape = "b
 
 export function positionPnl(pos, q, cfg = CFG) {
   const priceValue = pos.depositSol *
-    priceValueFactor(q, pos.bins, pos.binStep, pos.strategy);
+    priceValueFactor(q, pos.bins, pos.binStep, pos.flipped ? "spot_two" : pos.strategy);
   const tokenValue = pos.depositSol *
-    tokenValueFactor(q, pos.bins, pos.binStep, pos.strategy);
+    tokenValueFactor(q, pos.bins, pos.binStep, pos.flipped ? "spot_two" : pos.strategy);
   const swapCost = tokenValue * (cfg.swapCostPct / 100);
   const net = priceValue + pos.feeActiveBinSol - cfg.closeCostSol -
     swapCost - pos.depositSol - cfg.openCostSol;
@@ -482,7 +482,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     const dtMin = Math.min(
       (nowMs - pos.lastTickMs) / 60000, CFG.maxAccrualMin);
     const fee = feeAccrual(pos.depositSol, snap.feeRatioPct, dtMin,
-      q, pos.bins, pos.binStep, pos.strategy);
+      q, pos.bins, pos.binStep, pos.flipped ? "spot_two" : pos.strategy);
     pos.feeWholeSol += fee.whole;
     pos.feeActiveBinSol += fee.activeBin;
     pos.lastTickMs = nowMs;
@@ -496,6 +496,16 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     const qBelow = binRelPrice(pos.bins - (pos.strategy === "spot_two" ? Math.floor(pos.bins/2) : 0) - 1, pos.binStep);
     if (q < qBelow) pos.oorBelowSinceMs = pos.oorBelowSinceMs || nowMs;
     else pos.oorBelowSinceMs = null;
+    if (pos.strategy === "ba_flip" && !pos.flipped && q <= 0.85) {
+      const before = positionPnl(pos, q);
+      pos.depositSol = Math.max(0.01, before.priceValue + pos.feeActiveBinSol - CFG.closeCostSol - CFG.openCostSol);
+      pos.entryPriceSol = snap.priceSol;
+      pos.feeWholeSol = 0; pos.feeActiveBinSol = 0;
+      pos.flipped = true; pos.peakPnlPct = -Infinity;
+      pos.oorAboveSinceMs = null; pos.oorBelowSinceMs = null;
+      log.push("FLIP ba_flip " + pos.symbol + " terisi di support, jadi ask di atas, deposit " + pos.depositSol.toFixed(4) + " SOL");
+      stillOpen.push(pos); continue;
+    }
     const oorMs = Math.max(pos.oorAboveSinceMs ? nowMs - pos.oorAboveSinceMs : 0,
       pos.oorBelowSinceMs ? nowMs - pos.oorBelowSinceMs : 0);
     if (oorMs >= CFG.rebalanceAfterMin * 60000 &&
@@ -601,7 +611,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
       const pos = { strategy,
         symbol: c.symbol, token: c.token, pool: c.pool,
         depositSol: CFG.positionSol,
-        bins: strategy === "spot30" ? Math.max(10, Math.min(69, Math.ceil(Math.log(0.7) / Math.log(1 - c.binStep / 10000)))) : binsBelow(c.volatility30m), binStep: c.binStep, entryPrice30m: c.price30m,
+        bins: strategy === "spot30" || strategy === "ba_flip" ? Math.max(10, Math.min(69, Math.ceil(Math.log(0.7) / Math.log(1 - c.binStep / 10000)))) : binsBelow(c.volatility30m), binStep: c.binStep, entryPrice30m: c.price30m,
         entryPriceSol: c.priceSol, openedAtMs: nowMs, lastTickMs: nowMs,
         entryFeeRatioPct: c.feeRatioPct, entryActiveTvl: c.activeTvl,
         entryMcap: c.mcap, entryVolatility: c.volatility30m,
