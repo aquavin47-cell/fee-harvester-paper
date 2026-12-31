@@ -20,16 +20,20 @@ export const CFG = {
   maxPositions: numEnv("FH_MAX_POSITIONS", 2),
   totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 3.2),
   // entry gate
-  feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 0.6),
+  feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 1.0),
   activeTvlMinUsd: numEnv("FH_ACTIVE_TVL_MIN_USD", 3_000),
   activeTvlMaxUsd: numEnv("FH_ACTIVE_TVL_MAX_USD", 20_000),
   mcapMinUsd: numEnv("FH_MCAP_MIN_USD", 100_000),
   mcapMaxUsd: numEnv("FH_MCAP_MAX_USD", 1_000_000),
   vol30MinUsd: numEnv("FH_VOL30_MIN_USD", 2_000),
   swap30Min: numEnv("FH_SWAP30_MIN", 30),
-  volatilityMin: numEnv("FH_VOLATILITY_MIN", 3),
+  volatilityMin: numEnv("FH_VOLATILITY_MIN", 4),
   volatilityMax: numEnv("FH_VOLATILITY_MAX", 6),
-  botsMaxPct: numEnv("FH_BOTS_MAX_PCT", 35),
+  botsMaxPct: numEnv("FH_BOTS_MAX_PCT", 30),
+  holdersMin: numEnv("FH_HOLDERS_MIN", 300),
+  holdersMax: numEnv("FH_HOLDERS_MAX", 2500),
+  price30mMaxPct: numEnv("FH_PRICE30M_MAX_PCT", 10),
+  price30mMinPct: numEnv("FH_PRICE30M_MIN_PCT", -25),
   // range bid-ask satu sisi SOL di bawah harga
   binsMin: numEnv("FH_BINS_MIN", 25),
   binsMax: numEnv("FH_BINS_MAX", 69),
@@ -229,6 +233,14 @@ export function gateRejects(c, cfg = CFG) {
     r.push("bin step tidak terukur");
   if (c.mintAuthority === true || c.freezeAuthority === true)
     r.push("mint/freeze authority AKTIF");
+  if (c.holders !== null && c.holders !== undefined &&
+      (c.holders < cfg.holdersMin || c.holders > cfg.holdersMax))
+    r.push("holders " + c.holders + " di luar " +
+      cfg.holdersMin + "-" + cfg.holdersMax);
+  if (c.price30m !== null && c.price30m !== undefined &&
+      (c.price30m > cfg.price30mMaxPct || c.price30m < cfg.price30mMinPct))
+    r.push("harga30m " + c.price30m.toFixed(1) + "% di luar " +
+      cfg.price30mMinPct + " sampai +" + cfg.price30mMaxPct + "%");
   if (c.botsPct !== null && c.botsPct > cfg.botsMaxPct)
     r.push("bots (Jupiter) " + c.botsPct.toFixed(1) + "% > " +
       cfg.botsMaxPct + "%");
@@ -277,7 +289,7 @@ export function activeBinWeight(q, n, binStep) {
 }
 // Fee satu interval, dua model. ratePct = fee/activeTVL % per 30 menit.
 export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep) {
-  if (ratePct === null || dtMin <= 0 || q >= 1)
+  if (ratePct === null || dtMin <= 0 || q >= 1 || q < binRelPrice(n - 1, binStep))
     return { whole: 0, activeBin: 0 };
   const base = depositSol * (ratePct / 100) * (dtMin / 30);
   return { whole: base, activeBin: base * 0.30 }; // kalibrasi fee nyata Meridian 25-30 Des: faktor median 0,296 (n=41 bid_ask)
@@ -526,7 +538,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
   if (!state.stopped) {
     for (const c of scan.passed) {
       if (state.positions.length >= CFG.maxPositions) break;
-      if (state.positions.some((p) => p.pool === c.pool)) continue;
+      if (state.positions.some((p) => p.pool === c.pool || p.token === c.token)) continue;
       const cd = state.cooldowns[c.pool];
       if (cd && nowMs < cd.untilMs) continue;
       if (cd && cd.lastCloseNetPct <= 0 &&
@@ -670,7 +682,7 @@ export function selfTest() {
   };
   const ok = (name, cond) => eq(name, Boolean(cond), true);
   const good = {
-    poolType: "dlmm", pairSol: true, stable: false, feeRatioPct: 0.8,
+    poolType: "dlmm", pairSol: true, stable: false, feeRatioPct: 1.2, holders: 1000, price30m: 0,
     activeTvl: 10000, mcap: 500000, volatility30m: 4.5, vol30m: 8000,
     swap30m: 100, priceSol: 0.001, binStep: 100,
     mintAuthority: false, freezeAuthority: false, botsPct: 10,
