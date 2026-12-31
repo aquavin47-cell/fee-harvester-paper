@@ -259,7 +259,7 @@ export function binsBelow(volatility, cfg = CFG) {
 }
 export function binWeights(n, shape = "bid_ask") {
   const raw = Array.from({ length: n }, (_, i) =>
-    shape === "spot" || shape === "spot_two" || shape === "spot30" ? 1
+    shape === "spot" || shape === "spot_two" || shape === "spot30" || shape === "ask" ? 1
     : shape === "curve" ? n - i
     : i + 1);
   const sum = raw.reduce((a, b) => a + b, 0);
@@ -272,7 +272,7 @@ export const binRelPrice = (i, binStep) =>
 // Nilai harga posisi (faktor terhadap deposit) pada harga relatif q.
 // Bin yang sudah dilewati harga turun berubah jadi token.
 export function priceValueFactor(q, n, binStep, shape = "bid_ask") {
-  const above = shape === "spot_two" ? Math.floor(n / 2) : 0;
+  const above = shape === "ask" ? n : shape === "spot_two" ? Math.floor(n / 2) : 0;
   const below = n - above;
   const w = binWeights(n, shape);
   let v = 0;
@@ -286,7 +286,7 @@ export function priceValueFactor(q, n, binStep, shape = "bid_ask") {
 }
 // Porsi nilai posisi yang berbentuk token (kena biaya swap saat close).
 export function tokenValueFactor(q, n, binStep, shape = "bid_ask") {
-  const above = shape === "spot_two" ? Math.floor(n / 2) : 0;
+  const above = shape === "ask" ? n : shape === "spot_two" ? Math.floor(n / 2) : 0;
   const below = n - above;
   const w = binWeights(n, shape);
   let v = 0;
@@ -308,9 +308,10 @@ export function activeBinWeight(q, n, binStep) {
 }
 // Fee satu interval, dua model. ratePct = fee/activeTVL % per 30 menit.
 export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep, shape = "bid_ask") {
-  const above = shape === "spot_two" ? Math.floor(n / 2) : 0;
+  const above = shape === "ask" ? n : shape === "spot_two" ? Math.floor(n / 2) : 0;
   const qMax = above ? Math.pow(1 + binStep / 10000, above) : 1;
-  if (ratePct === null || dtMin <= 0 || q >= qMax || q < binRelPrice(n - above - 1, binStep))
+  const qMin = shape === "ask" ? 1 : binRelPrice(n - above - 1, binStep);
+  if (ratePct === null || dtMin <= 0 || q >= qMax || q < qMin)
     return { whole: 0, activeBin: 0 };
   const base = depositSol * (ratePct / 100) * (dtMin / 30);
   return { whole: base, activeBin: base * 0.30 }; // kalibrasi fee nyata Meridian 25-30 Des: faktor median 0,296 (n=41 bid_ask)
@@ -318,19 +319,24 @@ export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep, shape = "b
 
 export function positionPnl(pos, q, cfg = CFG) {
   const priceValue = pos.depositSol *
-    priceValueFactor(q, pos.bins, pos.binStep, pos.flipped ? "spot_two" : pos.strategy);
+    priceValueFactor(q, pos.bins, pos.binStep, pos.flipped ? "ask" : pos.strategy);
   const tokenValue = pos.depositSol *
-    tokenValueFactor(q, pos.bins, pos.binStep, pos.flipped ? "spot_two" : pos.strategy);
+    tokenValueFactor(q, pos.bins, pos.binStep, pos.flipped ? "ask" : pos.strategy);
   const swapCost = tokenValue * (cfg.swapCostPct / 100);
+  // Net dihitung terhadap deposit AWAL, bukan deposit hasil reset
+  // flip/rebalance: reset mengkristalkan fee dan memotong biaya
+  // tutup+buka ke deposit baru, jadi rugi sebelum flip/rebalance
+  // tetap terbawa dan tidak hilang dari statistik close.
+  const initialDeposit = pos.initialDepositSol ?? pos.depositSol;
   const net = priceValue + pos.feeActiveBinSol - cfg.closeCostSol -
-    swapCost - pos.depositSol - cfg.openCostSol;
+    swapCost - initialDeposit - cfg.openCostSol;
   const netWhole = priceValue + pos.feeWholeSol - cfg.closeCostSol -
-    swapCost - pos.depositSol - cfg.openCostSol;
+    swapCost - initialDeposit - cfg.openCostSol;
   return {
     priceValue, tokenValue, swapCost,
     pricePnlSol: priceValue - pos.depositSol,
-    netSol: net, netPct: (net / pos.depositSol) * 100,
-    netWholeSol: netWhole, netWholePct: (netWhole / pos.depositSol) * 100,
+    netSol: net, netPct: (net / initialDeposit) * 100,
+    netWholeSol: netWhole, netWholePct: (netWhole / initialDeposit) * 100,
   };
 }
 
@@ -482,7 +488,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     const dtMin = Math.min(
       (nowMs - pos.lastTickMs) / 60000, CFG.maxAccrualMin);
     const fee = feeAccrual(pos.depositSol, snap.feeRatioPct, dtMin,
-      q, pos.bins, pos.binStep, pos.flipped ? "spot_two" : pos.strategy);
+      q, pos.bins, pos.binStep, pos.flipped ? "ask" : pos.strategy);
     pos.feeWholeSol += fee.whole;
     pos.feeActiveBinSol += fee.activeBin;
     pos.lastTickMs = nowMs;
@@ -491,24 +497,33 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     if (snap.feeRatioPct !== null && snap.feeRatioPct < CFG.feeDeadPct)
       pos.feeDeadStreak = (pos.feeDeadStreak || 0) + 1;
     else pos.feeDeadStreak = 0;
-    if (q >= 1) pos.oorAboveSinceMs = pos.oorAboveSinceMs || nowMs;
+    const qMaxPos = pos.flipped ? Math.pow(1 + pos.binStep / 10000, pos.bins)
+      : pos.strategy === "spot_two"
+        ? Math.pow(1 + pos.binStep / 10000, Math.floor(pos.bins / 2)) : 1;
+    if (q >= qMaxPos) pos.oorAboveSinceMs = pos.oorAboveSinceMs || nowMs;
     else pos.oorAboveSinceMs = null;
     const qBelow = binRelPrice(pos.bins - (pos.strategy === "spot_two" ? Math.floor(pos.bins/2) : 0) - 1, pos.binStep);
     if (q < qBelow) pos.oorBelowSinceMs = pos.oorBelowSinceMs || nowMs;
     else pos.oorBelowSinceMs = null;
-    if (pos.strategy === "ba_flip" && !pos.flipped && q <= 0.85) {
+    if (pos.strategy === "ba_flip" && !pos.flipped && q <= 0.85 &&
+        positionPnl(pos, q).netPct > CFG.stopLossPct) {
       const before = positionPnl(pos, q);
       pos.depositSol = Math.max(0.01, before.priceValue + pos.feeActiveBinSol - CFG.closeCostSol - CFG.openCostSol);
       pos.entryPriceSol = snap.priceSol;
       pos.feeWholeSol = 0; pos.feeActiveBinSol = 0;
       pos.flipped = true; pos.peakPnlPct = -Infinity;
+      // Ask murni di atas harga flip sampai sekitar harga entry awal
+      // (+17,6% dari -15%), bukan spot dua sisi.
+      pos.bins = Math.max(10, Math.min(69,
+        Math.ceil(Math.log(1 / 0.85) / Math.log(1 + pos.binStep / 10000))));
       pos.oorAboveSinceMs = null; pos.oorBelowSinceMs = null;
       log.push("FLIP ba_flip " + pos.symbol + " terisi di support, jadi ask di atas, deposit " + pos.depositSol.toFixed(4) + " SOL");
       stillOpen.push(pos); continue;
     }
     const oorMs = Math.max(pos.oorAboveSinceMs ? nowMs - pos.oorAboveSinceMs : 0,
       pos.oorBelowSinceMs ? nowMs - pos.oorBelowSinceMs : 0);
-    if (oorMs >= CFG.rebalanceAfterMin * 60000 &&
+    if (positionPnl(pos, q).netPct > CFG.stopLossPct &&
+        oorMs >= CFG.rebalanceAfterMin * 60000 &&
         (pos.rebalances || 0) < CFG.rebalanceMax &&
         snap.feeRatioPct !== null && snap.feeRatioPct >= CFG.rebalanceFeeMinPct) {
       const before = positionPnl(pos, q);
@@ -610,7 +625,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
       state.cashSol -= CFG.positionSol + CFG.openCostSol;
       const pos = { strategy,
         symbol: c.symbol, token: c.token, pool: c.pool,
-        depositSol: CFG.positionSol,
+        depositSol: CFG.positionSol, initialDepositSol: CFG.positionSol,
         bins: strategy === "spot30" || strategy === "ba_flip" ? Math.max(10, Math.min(69, Math.ceil(Math.log(0.7) / Math.log(1 - c.binStep / 10000)))) : binsBelow(c.volatility30m), binStep: c.binStep, entryPrice30m: c.price30m,
         entryPriceSol: c.priceSol, openedAtMs: nowMs, lastTickMs: nowMs,
         entryFeeRatioPct: c.feeRatioPct, entryActiveTvl: c.activeTvl,
@@ -763,6 +778,21 @@ export function selfTest() {
   ok("nilai tidak nol di bawah range",
     priceValueFactor(0.5, 40, 100) > 0);
   eq("token factor di atas range", tokenValueFactor(1.05, 40, 100), 0);
+  eq("ask di harga flip", priceValueFactor(1, 21, 80, "ask"), 1);
+  ok("ask naik terbatas saat rebound",
+    priceValueFactor(1.176, 21, 80, "ask") > 1 &&
+    priceValueFactor(1.176, 21, 80, "ask") < 1.176);
+  ok("ask turun penuh saat harga jatuh",
+    Math.abs(priceValueFactor(0.9, 21, 80, "ask") - 0.9) < 1e-9);
+  eq("fee ask jalan di atas harga flip",
+    feeAccrual(1, 1, 30, 1.05, 21, 80, "ask").whole, 0.01);
+  eq("fee ask nol di bawah harga flip",
+    feeAccrual(1, 1, 30, 0.95, 21, 80, "ask").whole, 0);
+  const flippedPos = { depositSol: 0.70, initialDepositSol: 0.75,
+    bins: 21, binStep: 80, strategy: "ba_flip", flipped: true,
+    feeWholeSol: 0, feeActiveBinSol: 0 };
+  ok("net flip dihitung dari deposit awal",
+    positionPnl(flippedPos, 1).netPct < -6);
   const fee = feeAccrual(1.5, 0.6, 30, 0.99, 40, 100);
   eq("fee whole 30mnt", fee.whole, 1.5 * 0.006);
   ok("fee kalibrasi lebih kecil", fee.activeBin < fee.whole);
