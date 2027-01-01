@@ -17,7 +17,7 @@ export const CFG = {
   // modal & ukuran
   initialSol: numEnv("FH_INITIAL_SOL", 6),
   positionSol: numEnv("FH_POSITION_SOL", 0.75),
-  maxPositions: numEnv("FH_MAX_POSITIONS", 12),
+  maxPositions: numEnv("FH_MAX_POSITIONS", 14),
   totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 4.8),
   // entry gate
   feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 1.0),
@@ -261,11 +261,12 @@ export function binWeights(n, shape = "bid_ask") {
   const raw = Array.from({ length: n }, (_, i) =>
     shape === "spot" || shape === "spot_two" || shape === "spot30" || shape === "ask" ? 1
     : shape === "curve" ? n - i
+    : shape === "hybrid_reb" ? 0.5 / n + 0.5 * (i + 1) / (n * (n + 1) / 2)
     : i + 1);
   const sum = raw.reduce((a, b) => a + b, 0);
   return raw.map((w) => w / sum);
 }
-export const STRATEGIES = ["bid_ask", "spot", "curve", "spot_two", "spot30", "ba_flip"];
+export const STRATEGIES = ["bid_ask", "spot", "curve", "spot_two", "spot30", "ba_flip", "hybrid_reb"];
 // Harga relatif bin i terhadap harga entry (bin step dalam bps).
 export const binRelPrice = (i, binStep) =>
   Math.pow(1 + binStep / 10000, -(i + 1));
@@ -522,9 +523,10 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     }
     const oorMs = Math.max(pos.oorAboveSinceMs ? nowMs - pos.oorAboveSinceMs : 0,
       pos.oorBelowSinceMs ? nowMs - pos.oorBelowSinceMs : 0);
+    const hybridMove = pos.strategy === "hybrid_reb" && (q >= 1.10 || q <= 0.90);
     if (positionPnl(pos, q).netPct > CFG.stopLossPct &&
-        oorMs >= CFG.rebalanceAfterMin * 60000 &&
-        (pos.rebalances || 0) < CFG.rebalanceMax &&
+        (hybridMove || oorMs >= CFG.rebalanceAfterMin * 60000) &&
+        (pos.rebalances || 0) < (pos.strategy === "hybrid_reb" ? 4 : CFG.rebalanceMax) &&
         snap.feeRatioPct !== null && snap.feeRatioPct >= CFG.rebalanceFeeMinPct) {
       const before = positionPnl(pos, q);
       pos.depositSol = Math.max(0.01, before.priceValue + pos.feeActiveBinSol - CFG.closeCostSol - CFG.openCostSol);
@@ -626,7 +628,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
       const pos = { strategy,
         symbol: c.symbol, token: c.token, pool: c.pool,
         depositSol: CFG.positionSol, initialDepositSol: CFG.positionSol,
-        bins: strategy === "spot30" || strategy === "ba_flip" ? Math.max(10, Math.min(69, Math.ceil(Math.log(0.7) / Math.log(1 - c.binStep / 10000)))) : binsBelow(c.volatility30m), binStep: c.binStep, entryPrice30m: c.price30m,
+        bins: strategy === "spot30" || strategy === "ba_flip" || strategy === "hybrid_reb" ? Math.max(10, Math.min(69, Math.ceil(Math.log(0.7) / Math.log(1 - c.binStep / 10000)))) : binsBelow(c.volatility30m), binStep: c.binStep, entryPrice30m: c.price30m,
         entryPriceSol: c.priceSol, openedAtMs: nowMs, lastTickMs: nowMs,
         entryFeeRatioPct: c.feeRatioPct, entryActiveTvl: c.activeTvl,
         entryMcap: c.mcap, entryVolatility: c.volatility30m,
