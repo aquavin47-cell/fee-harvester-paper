@@ -688,50 +688,91 @@ export function dashboardHtml(state, nowMs = Date.now()) {
     return sum + pnl.priceValue + pos.feeActiveBinSol;
   }, 0);
   const fmt = (v, d = 2) => v === null || v === undefined
-    ? "?" : Number(v).toFixed(d);
+    ? "—" : Number(v).toFixed(d);
+  const sign = (v, d = 2) => (v > 0 ? "+" : "") + fmt(v, d);
+  const cls = (v) => v > 0 ? "pos" : v < 0 ? "neg" : "";
+  const pnlSol = equity - CFG.initialSol;
+  const pnlPct = pnlSol / CFG.initialSol * 100;
+  const stratRows = STRATEGIES.map((stg) => {
+    const a = stats(state.closes.filter((c) => c.strategy === stg), state.startedAtMs, nowMs);
+    const open = state.positions.filter((p) => p.strategy === stg).length;
+    const bar = Math.min(100, Math.abs(a.meanPct || 0) * 20);
+    return "<tr><td class=mono>" + stg + "</td><td>" + open + "</td><td>" + a.closes +
+      "</td><td>" + fmt(a.winRatePct, 1) + "%</td><td class=" + cls(a.meanPct) + ">" +
+      sign(a.meanPct, 3) + "%</td><td>" + fmt(a.profitFactor) + "</td><td class=" +
+      cls(a.worstPct) + ">" + sign(a.worstPct) + "%</td>" +
+      "<td class=barcell><div class=bar><div class='fill " + (a.meanPct >= 0 ? "up" : "down") +
+      "' style='width:" + bar + "%'></div></div></td></tr>";
+  }).join("");
   const posRows = state.positions.map((pos) => {
     const pnl = positionPnl(pos, pos.lastQ ?? 1);
-    return "<tr><td>" + esc(pos.symbol) + "</td><td>" +
-      fmt(pos.depositSol) + " SOL</td><td>" +
-      fmt((nowMs - pos.openedAtMs) / 60000, 0) + " mnt</td><td>" +
-      fmt(pnl.netPct) + "%</td><td>fee aktif " +
-      fmt(pos.feeActiveBinSol, 4) + " / whole " +
-      fmt(pos.feeWholeSol, 4) + " SOL</td></tr>";
+    return "<tr><td><b>" + esc(pos.symbol) + "</b></td><td class=mono>" + esc(pos.strategy) +
+      "</td><td>" + fmt(pos.depositSol) + " SOL</td><td>" +
+      fmt((nowMs - pos.openedAtMs) / 60000, 0) + " mnt</td><td class=" + cls(pnl.netPct) +
+      ">" + sign(pnl.netPct) + "%</td><td>" + fmt(pos.feeActiveBinSol, 4) +
+      " SOL</td><td>" + (pos.rebalances || 0) + "</td></tr>";
   }).join("");
   const closeRows = state.closes.slice(-15).reverse().map((c) =>
-    "<tr><td>" + esc(c.symbol) + "</td><td>" + esc(c.reason) +
-    "</td><td>" + fmt(c.holdMin, 0) + " mnt</td><td>" +
-    fmt(c.netPct) + "%</td><td>harga " + fmt(c.pricePnlSol, 4) +
-    ", fee " + fmt(c.feeActiveBinSol, 4) + ", biaya " +
-    fmt(c.costsSol, 4) + " SOL</td></tr>").join("");
+    "<tr><td><b>" + esc(c.symbol) + "</b></td><td class=mono>" + esc(c.strategy || "-") +
+    "</td><td>" + esc(c.reason) + "</td><td>" + fmt(c.holdMin, 0) +
+    " mnt</td><td class=" + cls(c.netPct) + ">" + sign(c.netPct) + "%</td><td class=" +
+    cls(c.pricePnlSol) + ">" + sign(c.pricePnlSol, 4) + "</td><td class=pos>+" +
+    fmt(c.feeActiveBinSol, 4) + "</td><td class=neg>-" + fmt(c.costsSol, 4) +
+    "</td></tr>").join("");
+  const kpi = (label, value, sub, c) =>
+    "<div class=kpi><div class=klabel>" + label + "</div><div class='kval " + (c || "") +
+    "'>" + value + "</div><div class=ksub>" + sub + "</div></div>";
   return "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\">" +
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
     "<meta http-equiv=\"refresh\" content=\"60\">" +
-    "<title>Fee Harvester PAPER</title><style>" +
-    "body{font-family:system-ui;margin:16px;background:#111;color:#eee}" +
-    "table{border-collapse:collapse;width:100%;margin:8px 0}" +
-    "td,th{border:1px solid #444;padding:6px;text-align:left}" +
-    ".paper{background:#b58900;color:#000;font-weight:700;padding:8px}" +
-    "</style></head><body><div class=\"paper\">PAPER — dry-run, " +
-    "tanpa uang, tanpa wallet</div><h1>Fee Harvester</h1>" +
-    "<p>Equity (fee terkalibrasi 0,30x): <b>" + fmt(equity, 3) +
-    " SOL</b> · kas " + fmt(state.cashSol, 3) + " SOL · posisi " +
-    state.positions.length + "/" + CFG.maxPositions +
-    (state.stopped ? " · STOP: " + esc(state.stopped) : "") + "</p>" +
-    "<p>Close " + st.closes + " · winrate " + fmt(st.winRatePct, 1) +
-    "% · mean " + fmt(st.meanPct, 3) + "% · PF " +
-    fmt(st.profitFactor) + " · pace " + fmt(st.pacePerDay, 1) +
-    " close/hari · worst " + fmt(st.worstPct) + "%</p>" +
-    "<p>Scan terakhir: " + (state.lastScan
-      ? state.lastScan.scanned + " pool, lolos " + state.lastScan.passed +
-        " (" + esc(state.lastScan.passedSymbols.join(", ")) + ")"
-      : "belum ada") + "</p>" +
-    STRATEGIES.map((stg) => { const a = stats(state.closes.filter((c) => c.strategy === stg), state.startedAtMs, nowMs);
-      return "<p>" + stg + ": close " + a.closes + " · winrate " + fmt(a.winRatePct,1) + "% · mean " + fmt(a.meanPct,3) + "% · PF " + fmt(a.profitFactor) + "</p>"; }).join("") +
-    "<h2>Posisi terbuka</h2><table>" + (posRows ||
-      "<tr><td>tidak ada</td></tr>") + "</table>" +
-    "<h2>Close terakhir</h2><table>" + (closeRows ||
-      "<tr><td>belum ada</td></tr>") + "</table></body></html>";
+    "<title>Fee Harvester — Dashboard PAPER</title><style>" +
+    "*{box-sizing:border-box}body{font-family:Inter,system-ui,-apple-system,sans-serif;margin:0;background:#0b0e14;color:#e6e9f0}" +
+    ".wrap{max-width:1100px;margin:0 auto;padding:20px 16px 40px}" +
+    "header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px}" +
+    "h1{font-size:22px;margin:0;letter-spacing:.3px}h1 span{color:#f5b301}" +
+    ".badge{background:#f5b301;color:#111;font-weight:800;padding:4px 12px;border-radius:999px;font-size:12px;letter-spacing:1px}" +
+    ".sub{color:#8b93a7;font-size:13px;margin-top:4px}" +
+    ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}" +
+    ".kpi{background:#131926;border:1px solid #1f2940;border-radius:14px;padding:14px 16px}" +
+    ".klabel{color:#8b93a7;font-size:11px;text-transform:uppercase;letter-spacing:1px}" +
+    ".kval{font-size:24px;font-weight:800;margin:6px 0 2px}.ksub{color:#8b93a7;font-size:12px}" +
+    ".pos{color:#2ecc71}.neg{color:#ff5c5c}" +
+    "section{background:#131926;border:1px solid #1f2940;border-radius:14px;padding:16px;margin-bottom:18px;overflow-x:auto}" +
+    "h2{font-size:15px;margin:0 0 12px;letter-spacing:.4px}" +
+    "table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}" +
+    "th{color:#8b93a7;text-align:left;font-weight:600;padding:8px;border-bottom:1px solid #1f2940}" +
+    "td{padding:8px;border-bottom:1px solid #182034}" +
+    ".mono{font-family:ui-monospace,monospace;color:#9db4e8}" +
+    ".bar{background:#1f2940;border-radius:6px;height:8px;width:90px;overflow:hidden}" +
+    ".fill{height:100%}.fill.up{background:#2ecc71}.fill.down{background:#ff5c5c}" +
+    ".empty{color:#8b93a7;padding:10px 8px}" +
+    "footer{color:#5c6478;font-size:12px;text-align:center;margin-top:8px}" +
+    "</style></head><body><div class=wrap>" +
+    "<header><div><h1>Fee Harvester <span>DLMM</span></h1>" +
+    "<div class=sub>Multi-strategy paper trading · Meteora DLMM · fee terkalibrasi 0,30x · refresh 60 detik</div></div>" +
+    "<div class=badge>PAPER — TANPA UANG</div></header>" +
+    (state.stopped ? "<section class=neg><b>STOP:</b> " + esc(state.stopped) + "</section>" : "") +
+    "<div class=kpis>" +
+    kpi("Equity", fmt(equity, 3) + " SOL", "modal " + fmt(CFG.initialSol) + " SOL") +
+    kpi("PnL", sign(pnlSol, 3) + " SOL", sign(pnlPct) + "% dari modal", cls(pnlSol)) +
+    kpi("Kas", fmt(state.cashSol, 3) + " SOL", "siap deploy") +
+    kpi("Posisi terbuka", state.positions.length + "/" + CFG.maxPositions, STRATEGIES.length + " strategi paralel") +
+    kpi("Close", st.closes, "pace " + fmt(st.pacePerDay, 1) + "/hari") +
+    kpi("Winrate", fmt(st.winRatePct, 1) + "%", "mean " + sign(st.meanPct, 3) + "%/trade", cls(st.meanPct)) +
+    kpi("Profit factor", fmt(st.profitFactor), "worst " + sign(st.worstPct) + "%") +
+    kpi("Scan terakhir", state.lastScan ? state.lastScan.passed + " lolos" : "—",
+      state.lastScan ? state.lastScan.scanned + " pool · " + esc(state.lastScan.passedSymbols.join(", ") || "tidak ada") : "belum ada") +
+    "</div>" +
+    "<section><h2>Performa per strategi</h2><table><tr><th>Strategi</th><th>Open</th><th>Close</th><th>Winrate</th><th>Mean</th><th>PF</th><th>Worst</th><th></th></tr>" +
+    stratRows + "</table></section>" +
+    "<section><h2>Posisi terbuka</h2>" + (posRows
+      ? "<table><tr><th>Token</th><th>Strategi</th><th>Deposit</th><th>Umur</th><th>PnL</th><th>Fee</th><th>Rebalance</th></tr>" + posRows + "</table>"
+      : "<div class=empty>Tidak ada posisi terbuka. Menunggu kandidat lolos gate.</div>") + "</section>" +
+    "<section><h2>Close terakhir</h2>" + (closeRows
+      ? "<table><tr><th>Token</th><th>Strategi</th><th>Alasan</th><th>Hold</th><th>Net</th><th>Harga (SOL)</th><th>Fee (SOL)</th><th>Biaya (SOL)</th></tr>" + closeRows + "</table>"
+      : "<div class=empty>Belum ada close.</div>") + "</section>" +
+    "<footer>Paper trading untuk verdict strategi. Bukan uang sungguhan, bukan jaminan profit.</footer>" +
+    "</div></body></html>";
 }
 function serve() {
   const server = http.createServer((req, res) => {
