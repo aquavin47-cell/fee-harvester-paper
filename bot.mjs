@@ -705,19 +705,32 @@ export function dashboardHtml(state, nowMs = Date.now(), livePrices = new Map())
       "<td class=barcell><div class=bar><div class='fill " + (a.meanPct >= 0 ? "up" : "down") +
       "' style='width:" + bar + "%'></div></div></td></tr>";
   }).join("");
-  const posRows = state.positions.map((pos) => {
-    const live = livePrices.get(pos.pool);
-    const q = live ? live / pos.entryPriceSol : (pos.lastQ ?? 1);
-    const pnl = positionPnl(pos, q);
+  const subs = new Map();
+  for (const pos of state.positions) {
+    const key = pos.pool;
+    if (!subs.has(key)) subs.set(key, []);
+    subs.get(key).push(pos);
+  }
+  const posRows = [...subs.values()].map((group) => {
+    const first = group[0];
+    const live = livePrices.get(first.pool);
+    const q = live ? live / first.entryPriceSol : (first.lastQ ?? 1);
     const px = (v) => v ? Number(v).toExponential(3) : "—";
-    return "<tr><td><b>" + esc(pos.symbol) + "</b></td><td class=mono>" + esc(pos.strategy) +
-      "</td><td>" + fmt(pos.depositSol) + " SOL</td><td>" +
-      fmt((nowMs - pos.openedAtMs) / 60000, 0) + " mnt</td><td class=mono>" +
-      px(pos.entryPriceSol) + "</td><td class=mono>" + px(live) +
-      "</td><td class=" + cls(q - 1) + ">" + sign((q - 1) * 100) +
-      "%</td><td class=" + cls(pnl.netPct) + ">" + sign(pnl.netPct) +
-      "%</td><td>" + fmt(pos.feeActiveBinSol, 4) +
-      " SOL</td><td>" + (pos.rebalances || 0) + "</td></tr>";
+    const avgPnl = group.reduce((sum, pos) => sum + positionPnl(pos, q).netPct, 0) / group.length;
+    const rows = group.map((pos) => {
+      const pnl = positionPnl(pos, q);
+      return "<tr><td class=mono>" + esc(pos.strategy) + "</td><td>" + fmt(pos.depositSol) +
+        " SOL</td><td class=" + cls(pnl.netPct) + ">" + sign(pnl.netPct) +
+        "%</td><td>" + fmt(pos.feeActiveBinSol, 4) + " SOL</td><td>" +
+        (pos.rebalances || 0) + "</td></tr>";
+    }).join("");
+    return "<details class=sub><summary><b>" + esc(first.symbol) + "</b>" +
+      "<span class=muted>" + group.length + " strategi · umur " +
+      fmt((nowMs - first.openedAtMs) / 60000, 0) + " mnt · entry " + px(first.entryPriceSol) +
+      " · live " + px(live) + "</span><span class='" + cls(q - 1) + "'>" + sign((q - 1) * 100) +
+      "%</span><span class='" + cls(avgPnl) + "'>avg " + sign(avgPnl) + "%</span></summary>" +
+      "<table><tr><th>Strategi</th><th>Deposit</th><th>PnL live</th><th>Fee</th><th>Rebalance</th></tr>" +
+      rows + "</table></details>";
   }).join("");
   const closeRows = state.closes.slice(-15).reverse().map((c) =>
     "<tr><td><b>" + esc(c.symbol) + "</b></td><td class=mono>" + esc(c.strategy || "-") +
@@ -752,7 +765,9 @@ export function dashboardHtml(state, nowMs = Date.now(), livePrices = new Map())
     ".mono{font-family:ui-monospace,monospace;color:#9db4e8}" +
     ".bar{background:#1f2940;border-radius:6px;height:8px;width:90px;overflow:hidden}" +
     ".fill{height:100%}.fill.up{background:#2ecc71}.fill.down{background:#ff5c5c}" +
-    ".empty{color:#8b93a7;padding:10px 8px}" +
+    ".empty{color:#8b93a7;padding:10px 8px}.muted{color:#8b93a7;font-size:12px}" +
+    ".sub{border:1px solid #1f2940;border-radius:12px;padding:12px 14px;margin-bottom:10px;background:#0f1522}" +
+    ".sub summary{cursor:pointer;display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:15px}" +
     "footer{color:#5c6478;font-size:12px;text-align:center;margin-top:8px}" +
     "</style></head><body><div class=wrap>" +
     "<header><div><h1>Fee Harvester <span>DLMM</span></h1>" +
@@ -772,9 +787,8 @@ export function dashboardHtml(state, nowMs = Date.now(), livePrices = new Map())
     "</div>" +
     "<section><h2>Performa per strategi</h2><table><tr><th>Strategi</th><th>Open</th><th>Close</th><th>Winrate</th><th>Mean</th><th>PF</th><th>Worst</th><th></th></tr>" +
     stratRows + "</table></section>" +
-    "<section><h2>Posisi terbuka</h2>" + (posRows
-      ? "<table><tr><th>Token</th><th>Strategi</th><th>Deposit</th><th>Umur</th><th>Harga entry</th><th>Harga live</th><th>Gerak</th><th>PnL</th><th>Fee</th><th>Rebalance</th></tr>" + posRows + "</table>"
-      : "<div class=empty>Tidak ada posisi terbuka. Menunggu kandidat lolos gate.</div>") + "</section>" +
+    "<section><h2>Posisi terbuka per sub pool</h2>" + (posRows ||
+      "<div class=empty>Tidak ada posisi terbuka. Menunggu kandidat lolos gate.</div>") + "</section>" +
     "<section><h2>Close terakhir</h2>" + (closeRows
       ? "<table><tr><th>Token</th><th>Strategi</th><th>Alasan</th><th>Hold</th><th>Net</th><th>Harga (SOL)</th><th>Fee (SOL)</th><th>Biaya (SOL)</th></tr>" + closeRows + "</table>"
       : "<div class=empty>Belum ada close.</div>") + "</section>" +
