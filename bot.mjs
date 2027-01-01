@@ -746,30 +746,34 @@ export function dashboardHtml(state, nowMs = Date.now(), livePrices = new Map())
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
     "<meta http-equiv=\"refresh\" content=\"15\">" +
     "<title>Fee Harvester — Dashboard PAPER</title><style>" +
-    "*{box-sizing:border-box}body{font-family:Inter,system-ui,-apple-system,sans-serif;margin:0;background:#0b0e14;color:#e6e9f0}" +
-    ".wrap{max-width:1100px;margin:0 auto;padding:20px 16px 40px}" +
-    "header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px}" +
-    "h1{font-size:22px;margin:0;letter-spacing:.3px}h1 span{color:#f5b301}" +
-    ".badge{background:#f5b301;color:#111;font-weight:800;padding:4px 12px;border-radius:999px;font-size:12px;letter-spacing:1px}" +
-    ".sub{color:#8b93a7;font-size:13px;margin-top:4px}" +
+    "*{box-sizing:border-box}body{font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;color:#e8ecf6;background:radial-gradient(900px 500px at 15% -5%,#1c2a52 0%,transparent 60%),radial-gradient(800px 450px at 90% 0%,#123a34 0%,transparent 55%),#070a12;min-height:100vh}" +
+    ".wrap{max-width:1080px;margin:0 auto;padding:26px 16px 44px}" +
+    "header{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:20px}" +
+    "h1{font-size:26px;margin:0;font-weight:800;letter-spacing:.2px}h1 span{background:linear-gradient(90deg,#f5b301,#ff8a00);-webkit-background-clip:text;background-clip:text;color:transparent}" +
+    ".badge{background:linear-gradient(90deg,#f5b301,#ff8a00);color:#141414;font-weight:800;padding:6px 14px;border-radius:999px;font-size:11px;letter-spacing:1.5px;box-shadow:0 4px 18px rgba(245,179,1,.35)}" +
+    ".sub{color:#8b96b5;font-size:13px;margin-top:5px}" +
     ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}" +
-    ".kpi{background:#131926;border:1px solid #1f2940;border-radius:14px;padding:14px 16px}" +
-    ".klabel{color:#8b93a7;font-size:11px;text-transform:uppercase;letter-spacing:1px}" +
-    ".kval{font-size:24px;font-weight:800;margin:6px 0 2px}.ksub{color:#8b93a7;font-size:12px}" +
-    ".pos{color:#2ecc71}.neg{color:#ff5c5c}" +
-    "section{background:#131926;border:1px solid #1f2940;border-radius:14px;padding:16px;margin-bottom:18px;overflow-x:auto}" +
-    "h2{font-size:15px;margin:0 0 12px;letter-spacing:.4px}" +
-    "table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}" +
-    "th{color:#8b93a7;text-align:left;font-weight:600;padding:8px;border-bottom:1px solid #1f2940}" +
-    "td{padding:8px;border-bottom:1px solid #182034}" +
-    ".mono{font-family:ui-monospace,monospace;color:#9db4e8}" +
-    ".bar{background:#1f2940;border-radius:6px;height:8px;width:90px;overflow:hidden}" +
-    ".fill{height:100%}.fill.up{background:#2ecc71}.fill.down{background:#ff5c5c}" +
-    ".empty{color:#8b93a7;padding:10px 8px}.muted{color:#8b93a7;font-size:12px}" +
-    ".sub{border:1px solid #1f2940;border-radius:12px;padding:12px 14px;margin-bottom:10px;background:#0f1522}" +
-    ".sub summary{cursor:pointer;display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:15px}" +
-    "footer{color:#5c6478;font-size:12px;text-align:center;margin-top:8px}" +
-    "</style></head><body><div class=wrap>" +
+    ".kpi{background:linear-gradient(160deg,rgba(255,255,255,.055),rgba(255,255,255,.015));border:1px solid rgba(255,255,255,.09);border-radius:16px;padding:15px 16px;backdrop-filter:blur(8px)}" +
+    ".klabel{color:#8b96b5;font-size:10px;text-transform:uppercase;letter-spacing:1.4px;font-weight:700}" +
+    ".kval{font-size:23px;font-weight:800;margin:7px 0 3px;letter-spacing:-.3px}.ksub{color:#8b96b5;font-size:12px}" +
+    ".pos{color:#34d399}.neg{color:#fb7185}" +
+    "section{background:linear-gradient(160deg,rgba(255,255,255,.045),rgba(255,255,255,.012));border:1px solid rgba(255,255,255,.09);border-radius:18px;padding:18px;margin-bottom:18px;overflow-x:auto;backdrop-filter:blur(8px)}" +
+    "h2{font-size:14px;margin:0 0 14px;letter-spacing:1.2px;text-transform:uppercase;color:#c7d0e8}" +
+    "table{border-collapse:collapse;width:100%;font-size:13px}" +
+    "th{color:#7c87a6;text-align:left;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.8px;padding:8px;border-bottom:1px solid rgba(255,255,255,.1)}" +
+    "td{padding:9px 8px;border-bottom:1px solid rgba(255,255,255,.05)}tr:last-child td{border-bottom:none}" +
+    ".mono{font-family:ui-monospace,'SF Mono',monospace;color:#a5b8f3}" +
+    ".bar{background:rgba(255,255,255,.08);border-radius:6px;height:8px;width:90px;overflow:hidden}" +
+    ".fill{height:100%;border-radius:6px}.fill.up{background:linear-gradient(90deg,#059669,#34d399)}.fill.down{background:linear-gradient(90deg,#e11d48,#fb7185)}" +
+    ".empty{color:#8b96b5;padding:10px 8px}.muted{color:#8b96b5;font-size:12px}" +
+    ".sub{border:1px solid rgba(255,255,255,.09);border-radius:14px;padding:13px 15px;margin-bottom:10px;background:rgba(10,14,24,.55)}" +
+    ".sub summary{cursor:pointer;display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:15px;list-style:none}" +
+    ".sub summary::-webkit-details-marker{display:none}" +
+    ".sub summary::before{content:'›';color:#f5b301;font-weight:800;transition:transform .15s}" +
+    ".sub[open] summary::before{transform:rotate(90deg)}" +
+    "footer{color:#5c6884;font-size:12px;text-align:center;margin-top:10px}" +
+    "@media(max-width:640px){.kval{font-size:19px}h1{font-size:22px}table{font-size:12px}td,th{padding:7px 5px}}" +
+"</style></head><body><div class=wrap>" +
     "<header><div><h1>Fee Harvester <span>DLMM</span></h1>" +
     "<div class=sub>Multi-strategy paper trading · Meteora DLMM · fee terkalibrasi 0,30x · harga live, refresh 15 detik</div></div>" +
     "<div class=badge>PAPER — TANPA UANG</div></header>" +
