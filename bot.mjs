@@ -681,7 +681,7 @@ export async function dryRun(fetcher = fetchJson) {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
     '"': "&quot;", "'": "&#39;" }[ch]));
-export function dashboardHtml(state, nowMs = Date.now()) {
+export function dashboardHtml(state, nowMs = Date.now(), livePrices = new Map()) {
   const st = stats(state.closes, state.startedAtMs, nowMs);
   const equity = state.cashSol + state.positions.reduce((sum, pos) => {
     const pnl = positionPnl(pos, pos.lastQ ?? 1);
@@ -705,11 +705,17 @@ export function dashboardHtml(state, nowMs = Date.now()) {
       "' style='width:" + bar + "%'></div></div></td></tr>";
   }).join("");
   const posRows = state.positions.map((pos) => {
-    const pnl = positionPnl(pos, pos.lastQ ?? 1);
+    const live = livePrices.get(pos.pool);
+    const q = live ? live / pos.entryPriceSol : (pos.lastQ ?? 1);
+    const pnl = positionPnl(pos, q);
+    const px = (v) => v ? Number(v).toExponential(3) : "—";
     return "<tr><td><b>" + esc(pos.symbol) + "</b></td><td class=mono>" + esc(pos.strategy) +
       "</td><td>" + fmt(pos.depositSol) + " SOL</td><td>" +
-      fmt((nowMs - pos.openedAtMs) / 60000, 0) + " mnt</td><td class=" + cls(pnl.netPct) +
-      ">" + sign(pnl.netPct) + "%</td><td>" + fmt(pos.feeActiveBinSol, 4) +
+      fmt((nowMs - pos.openedAtMs) / 60000, 0) + " mnt</td><td class=mono>" +
+      px(pos.entryPriceSol) + "</td><td class=mono>" + px(live) +
+      "</td><td class=" + cls(q - 1) + ">" + sign((q - 1) * 100) +
+      "%</td><td class=" + cls(pnl.netPct) + ">" + sign(pnl.netPct) +
+      "%</td><td>" + fmt(pos.feeActiveBinSol, 4) +
       " SOL</td><td>" + (pos.rebalances || 0) + "</td></tr>";
   }).join("");
   const closeRows = state.closes.slice(-15).reverse().map((c) =>
@@ -724,7 +730,7 @@ export function dashboardHtml(state, nowMs = Date.now()) {
     "'>" + value + "</div><div class=ksub>" + sub + "</div></div>";
   return "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\">" +
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-    "<meta http-equiv=\"refresh\" content=\"60\">" +
+    "<meta http-equiv=\"refresh\" content=\"15\">" +
     "<title>Fee Harvester — Dashboard PAPER</title><style>" +
     "*{box-sizing:border-box}body{font-family:Inter,system-ui,-apple-system,sans-serif;margin:0;background:#0b0e14;color:#e6e9f0}" +
     ".wrap{max-width:1100px;margin:0 auto;padding:20px 16px 40px}" +
@@ -749,7 +755,7 @@ export function dashboardHtml(state, nowMs = Date.now()) {
     "footer{color:#5c6478;font-size:12px;text-align:center;margin-top:8px}" +
     "</style></head><body><div class=wrap>" +
     "<header><div><h1>Fee Harvester <span>DLMM</span></h1>" +
-    "<div class=sub>Multi-strategy paper trading · Meteora DLMM · fee terkalibrasi 0,30x · refresh 60 detik</div></div>" +
+    "<div class=sub>Multi-strategy paper trading · Meteora DLMM · fee terkalibrasi 0,30x · harga live, refresh 15 detik</div></div>" +
     "<div class=badge>PAPER — TANPA UANG</div></header>" +
     (state.stopped ? "<section class=neg><b>STOP:</b> " + esc(state.stopped) + "</section>" : "") +
     "<div class=kpis>" +
@@ -766,7 +772,7 @@ export function dashboardHtml(state, nowMs = Date.now()) {
     "<section><h2>Performa per strategi</h2><table><tr><th>Strategi</th><th>Open</th><th>Close</th><th>Winrate</th><th>Mean</th><th>PF</th><th>Worst</th><th></th></tr>" +
     stratRows + "</table></section>" +
     "<section><h2>Posisi terbuka</h2>" + (posRows
-      ? "<table><tr><th>Token</th><th>Strategi</th><th>Deposit</th><th>Umur</th><th>PnL</th><th>Fee</th><th>Rebalance</th></tr>" + posRows + "</table>"
+      ? "<table><tr><th>Token</th><th>Strategi</th><th>Deposit</th><th>Umur</th><th>Harga entry</th><th>Harga live</th><th>Gerak</th><th>PnL</th><th>Fee</th><th>Rebalance</th></tr>" + posRows + "</table>"
       : "<div class=empty>Tidak ada posisi terbuka. Menunggu kandidat lolos gate.</div>") + "</section>" +
     "<section><h2>Close terakhir</h2>" + (closeRows
       ? "<table><tr><th>Token</th><th>Strategi</th><th>Alasan</th><th>Hold</th><th>Net</th><th>Harga (SOL)</th><th>Fee (SOL)</th><th>Biaya (SOL)</th></tr>" + closeRows + "</table>"
@@ -775,10 +781,17 @@ export function dashboardHtml(state, nowMs = Date.now()) {
     "</div></body></html>";
 }
 function serve() {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const state = loadState(Date.now());
+    const livePrices = new Map();
+    await Promise.all([...new Set(state.positions.map((p) => p.pool))].map(async (pool) => {
+      try {
+        const snap = await fetchPoolByAddress(pool);
+        if (snap && snap.priceSol) livePrices.set(pool, snap.priceSol);
+      } catch {}
+    }));
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(dashboardHtml(state));
+    res.end(dashboardHtml(state, Date.now(), livePrices));
   });
   server.listen(CFG.port, () =>
     console.log("fee-harvester PAPER miniapp port " + CFG.port));
