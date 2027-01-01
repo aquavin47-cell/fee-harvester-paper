@@ -15,10 +15,10 @@ const numEnv = (k, d) => {
 
 export const CFG = {
   // modal & ukuran
-  initialSol: numEnv("FH_INITIAL_SOL", 6),
+  initialSol: numEnv("FH_INITIAL_SOL", 60),
   positionSol: numEnv("FH_POSITION_SOL", 0.75),
-  maxPositions: numEnv("FH_MAX_POSITIONS", 14),
-  totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 4.8),
+  maxPositions: numEnv("FH_MAX_POSITIONS", 70),
+  totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 48),
   // entry gate
   feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 0.2),
   activeTvlMinUsd: numEnv("FH_ACTIVE_TVL_MIN_USD", 2_000),
@@ -604,7 +604,8 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
   if (!state.stopped) {
     for (const c of scan.passed) {
       if (state.positions.length >= CFG.maxPositions) break;
-      if (state.positions.some((p) => p.pool === c.pool || p.token === c.token)) continue;
+      if (state.positions.some((p) => p.pool === c.pool)) continue;
+      if (state.cashSol < STRATEGIES.length * (CFG.positionSol + CFG.openCostSol)) break;
       const cd = state.cooldowns[c.pool];
       if (cd && nowMs < cd.untilMs) continue;
       if (cd && cd.lastCloseNetPct <= 0 &&
@@ -625,7 +626,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
       if (state.positions.length >= CFG.maxPositions) break;
       if (state.cashSol < CFG.positionSol + CFG.openCostSol) break;
       state.cashSol -= CFG.positionSol + CFG.openCostSol;
-      const pos = { strategy,
+      const pos = { strategy, subId: c.pool.slice(0, 8),
         symbol: c.symbol, token: c.token, pool: c.pool,
         depositSol: CFG.positionSol, initialDepositSol: CFG.positionSol,
         bins: strategy === "spot30" || strategy === "ba_flip" || strategy === "hybrid_reb" ? Math.max(10, Math.min(69, Math.ceil(Math.log(0.7) / Math.log(1 - c.binStep / 10000)))) : binsBelow(c.volatility30m), binStep: c.binStep, entryPrice30m: c.price30m,
