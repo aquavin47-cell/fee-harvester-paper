@@ -604,7 +604,7 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
   if (!state.stopped) {
     for (const c of scan.passed) {
       if (state.positions.length >= CFG.maxPositions) break;
-      if (state.positions.some((p) => p.pool === c.pool)) continue;
+      if (state.positions.some((p) => p.pool === c.pool || p.token === c.token)) continue;
       if (state.cashSol < STRATEGIES.length * (CFG.positionSol + CFG.openCostSol)) break;
       const cd = state.cooldowns[c.pool];
       if (cd && nowMs < cd.untilMs) continue;
