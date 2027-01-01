@@ -334,7 +334,7 @@ export function positionPnl(pos, q, cfg = CFG) {
     swapCost - initialDeposit - cfg.openCostSol;
   return {
     priceValue, tokenValue, swapCost,
-    pricePnlSol: priceValue - pos.depositSol,
+    pricePnlSol: priceValue - initialDeposit,
     netSol: net, netPct: (net / initialDeposit) * 100,
     netWholeSol: netWhole, netWholePct: (netWhole / initialDeposit) * 100,
   };
