@@ -20,7 +20,7 @@ export const CFG = {
   maxPositions: numEnv("FH_MAX_POSITIONS", 14),
   totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 4.8),
   // entry gate
-  feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 0.6),
+  feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 0.2),
   activeTvlMinUsd: numEnv("FH_ACTIVE_TVL_MIN_USD", 2_000),
   activeTvlMaxUsd: numEnv("FH_ACTIVE_TVL_MAX_USD", 40_000),
   mcapMinUsd: numEnv("FH_MCAP_MIN_USD", 50_000),
@@ -760,7 +760,7 @@ export function selfTest() {
   };
   eq("gate lolos", gateRejects(good).length, 0);
   ok("fee rendah ditolak",
-    gateRejects({ ...good, feeRatioPct: 0.59 }).length > 0);
+    gateRejects({ ...good, feeRatioPct: 0.19 }).length > 0);
   ok("fee hilang ditolak",
     gateRejects({ ...good, feeRatioPct: null }).length > 0);
   ok("tvl besar ditolak",
