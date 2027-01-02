@@ -20,36 +20,36 @@ export const CFG = {
   maxPositions: numEnv("FH_MAX_POSITIONS", 70),
   totalStopSol: numEnv("FH_TOTAL_STOP_SOL", 48),
   // entry gate
-  feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 0.2),
+  feeRatioMinPct: numEnv("FH_FEE_RATIO_MIN_PCT", 0.6),
   activeTvlMinUsd: numEnv("FH_ACTIVE_TVL_MIN_USD", 2_000),
-  activeTvlMaxUsd: numEnv("FH_ACTIVE_TVL_MAX_USD", 40_000),
-  mcapMinUsd: numEnv("FH_MCAP_MIN_USD", 50_000),
-  mcapMaxUsd: numEnv("FH_MCAP_MAX_USD", 2_000_000),
+  activeTvlMaxUsd: numEnv("FH_ACTIVE_TVL_MAX_USD", 30_000),
+  mcapMinUsd: numEnv("FH_MCAP_MIN_USD", 100_000),
+  mcapMaxUsd: numEnv("FH_MCAP_MAX_USD", 1_000_000),
   vol30MinUsd: numEnv("FH_VOL30_MIN_USD", 1_000),
   swap30Min: numEnv("FH_SWAP30_MIN", 15),
-  volatilityMin: numEnv("FH_VOLATILITY_MIN", 2),
+  volatilityMin: numEnv("FH_VOLATILITY_MIN", 3),
   volatilityMax: numEnv("FH_VOLATILITY_MAX", 6),
-  botsMaxPct: numEnv("FH_BOTS_MAX_PCT", 40),
-  holdersMin: numEnv("FH_HOLDERS_MIN", 100),
-  holdersMax: numEnv("FH_HOLDERS_MAX", 5000),
-  price30mMaxPct: numEnv("FH_PRICE30M_MAX_PCT", 80),
-  price30mMinPct: numEnv("FH_PRICE30M_MIN_PCT", -40),
+  botsMaxPct: numEnv("FH_BOTS_MAX_PCT", 30),
+  holdersMin: numEnv("FH_HOLDERS_MIN", 300),
+  holdersMax: numEnv("FH_HOLDERS_MAX", 2500),
+  price30mMaxPct: numEnv("FH_PRICE30M_MAX_PCT", 20),
+  price30mMinPct: numEnv("FH_PRICE30M_MIN_PCT", -25),
   // range bid-ask satu sisi SOL di bawah harga
   binsMin: numEnv("FH_BINS_MIN", 25),
   binsMax: numEnv("FH_BINS_MAX", 69),
   // exit
   trailingTpPct: numEnv("FH_TRAILING_TP_PCT", 5),
-  trailingArmPct: numEnv("FH_TRAILING_ARM_PCT", 3),
-  trailingDropPct: numEnv("FH_TRAILING_DROP_PCT", 1.5),
-  stopLossPct: numEnv("FH_STOP_LOSS_PCT", -12),
+  trailingArmPct: numEnv("FH_TRAILING_ARM_PCT", 2),
+  trailingDropPct: numEnv("FH_TRAILING_DROP_PCT", 1),
+  stopLossPct: numEnv("FH_STOP_LOSS_PCT", -8),
   feeDeadPct: numEnv("FH_FEE_DEAD_PCT", 0.15),
   feeDeadTicks: numEnv("FH_FEE_DEAD_TICKS", 2),
   feeDeadMinHoldMin: numEnv("FH_FEE_DEAD_MIN_HOLD_MIN", 20),
   oorAboveMaxMin: numEnv("FH_OOR_ABOVE_MAX_MIN", 30),
   rebalanceAfterMin: numEnv("FH_REBALANCE_AFTER_MIN", 15),
   rebalanceMax: numEnv("FH_REBALANCE_MAX", 2),
-  rebalanceFeeMinPct: numEnv("FH_REBALANCE_FEE_MIN_PCT", 0.6),
-  timestopReviewMin: numEnv("FH_TIMESTOP_REVIEW_MIN", 120),
+  rebalanceFeeMinPct: numEnv("FH_REBALANCE_FEE_MIN_PCT", 1.0),
+  timestopReviewMin: numEnv("FH_TIMESTOP_REVIEW_MIN", 90),
   timestopExtendFeePct: numEnv("FH_TIMESTOP_EXTEND_FEE_PCT", 0.6),
   timestopCloseFeePct: numEnv("FH_TIMESTOP_CLOSE_FEE_PCT", 0.3),
   maxHoldMin: numEnv("FH_MAX_HOLD_MIN", 240),
@@ -61,8 +61,9 @@ export const CFG = {
   openCostSol: numEnv("FH_OPEN_COST_SOL", 0.002),
   closeCostSol: numEnv("FH_CLOSE_COST_SOL", 0.002),
   swapCostPct: numEnv("FH_SWAP_COST_PCT", 0.5),
-  // verdict
-  verdictCloses: numEnv("FH_VERDICT_CLOSES", 100),
+  // verdict: per strategi, bukan total. 100 close total dengan
+  // 7 arm paralel hanya ~14 close per strategi.
+  verdictClosesPerStrategy: numEnv("FH_VERDICT_CLOSES_PER_STRATEGY", 30),
   verdictDays: numEnv("FH_VERDICT_DAYS", 14),
   // runtime
   port: numEnv("FH_PORT", 8793),
@@ -370,6 +371,7 @@ export function exitReason(pos, snap, nowMs, cfg = CFG) {
 export function freshState(nowMs) {
   return {
     version: 1, startedAtMs: nowMs, ticks: 0, stopped: null,
+    entriesStopped: false, verdictNote: null,
     cashSol: CFG.initialSol, positions: [], closes: [],
     cooldowns: {}, priceHistory: {}, lastScan: null,
   };
@@ -405,6 +407,15 @@ export function stats(closes, startedAtMs, nowMs) {
     worstPct: v.length ? Math.min(...v) : null,
     bestPct: v.length ? Math.max(...v) : null,
   };
+}
+
+// Verdict tercapai bila SETIAP strategi sudah punya cukup close,
+// atau batas hari lewat. Bukan total close semua strategi.
+export function verdictReached(closes, startedAtMs, nowMs, cfg = CFG) {
+  if (nowMs - startedAtMs >= cfg.verdictDays * 86400000) return true;
+  return STRATEGIES.every((s) =>
+    closes.filter((c) => c.strategy === s).length >=
+      cfg.verdictClosesPerStrategy);
 }
 
 // ------------------------------------------------------------------ tick
@@ -592,16 +603,21 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     state.stopped = "total-stop equity " + equity.toFixed(3) + " SOL";
     log.push("TOTAL STOP: equity " + equity.toFixed(3) + " SOL");
   }
-  const verdictDone = state.closes.length >= CFG.verdictCloses ||
-    nowMs - state.startedAtMs >= CFG.verdictDays * 86400000;
-  if (verdictDone && !state.stopped) {
-    state.stopped = "verdict tercapai (" + state.closes.length +
-      " close), entry baru berhenti";
-    log.push(state.stopped);
+  // Verdict hanya menghentikan entry baru. Posisi terbuka tetap
+  // ditutup oleh aturan exit-nya sendiri, bukan ditutup paksa
+  // berlabel total-stop pada tick berikutnya.
+  if (!state.entriesStopped &&
+      verdictReached(state.closes, state.startedAtMs, nowMs)) {
+    state.entriesStopped = true;
+    state.verdictNote = "verdict tercapai (" + state.closes.length +
+      " close, " + CFG.verdictClosesPerStrategy +
+      " per strategi atau " + CFG.verdictDays +
+      " hari), entry baru berhenti, posisi terbuka close alami";
+    log.push(state.verdictNote);
   }
 
   // Entry baru.
-  if (!state.stopped) {
+  if (!state.stopped && !state.entriesStopped) {
     for (const c of scan.passed) {
       if (state.positions.length >= CFG.maxPositions) break;
       if (state.positions.some((p) => p.pool === c.pool || p.token === c.token)) continue;
@@ -778,6 +794,7 @@ export function dashboardHtml(state, nowMs = Date.now(), livePrices = new Map())
     "<div class=sub>Multi-strategy paper trading · Meteora DLMM · fee terkalibrasi 0,30x · harga live, refresh 15 detik</div></div>" +
     "<div class=badge>PAPER — TANPA UANG</div></header>" +
     (state.stopped ? "<section class=neg><b>STOP:</b> " + esc(state.stopped) + "</section>" : "") +
+    (state.verdictNote ? "<section><b>VERDICT:</b> " + esc(state.verdictNote) + "</section>" : "") +
     "<div class=kpis>" +
     kpi("Equity", fmt(equity, 3) + " SOL", "modal " + fmt(CFG.initialSol) + " SOL") +
     kpi("PnL", sign(pnlSol, 3) + " SOL", sign(pnlPct) + "% dari modal", cls(pnlSol)) +
@@ -833,7 +850,7 @@ export function selfTest() {
   };
   eq("gate lolos", gateRejects(good).length, 0);
   ok("fee rendah ditolak",
-    gateRejects({ ...good, feeRatioPct: 0.19 }).length > 0);
+    gateRejects({ ...good, feeRatioPct: 0.59 }).length > 0);
   ok("fee hilang ditolak",
     gateRejects({ ...good, feeRatioPct: null }).length > 0);
   ok("tvl besar ditolak",
@@ -906,6 +923,14 @@ export function selfTest() {
   });
   eq("meteora fee ratio", pool.feeRatioPct, 0.8);
   eq("meteora harga SOL", pool.priceSol, 0.001);
+  const closes14 = STRATEGIES.flatMap((s) =>
+    Array.from({ length: 14 }, () => ({ strategy: s, netPct: 0 })));
+  eq("98 close total belum verdict", verdictReached(closes14, 0, 86400000), false);
+  const closes30 = STRATEGIES.flatMap((s) =>
+    Array.from({ length: CFG.verdictClosesPerStrategy },
+      () => ({ strategy: s, netPct: 0 })));
+  eq("30 close per strategi verdict", verdictReached(closes30, 0, 86400000), true);
+  eq("batas hari verdict", verdictReached([], 0, CFG.verdictDays * 86400000), true);
   ok("dashboard PAPER", dashboardHtml(freshState(0), 0).includes("PAPER"));
   console.log("self-test: " + pass + " lulus, " + fail + " gagal");
   return fail === 0;
