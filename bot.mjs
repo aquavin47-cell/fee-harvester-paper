@@ -1,7 +1,7 @@
 // Fee Harvester — paper bot DLMM (PAPER, dry-run, tanpa wallet/key/uang).
 // Desain dari analisis lessons.json Meridian 25-30 Des 2026:
 // gate fee/activeTVL >= 0,6% adalah pembeda utama profit vs rugi.
-// Verdict memakai model fee terkalibrasi 0,30x whole (median fee nyata Meridian), bukan whole-deposit.
+// Verdict memakai model fee simulasi bin datapi Meteora whole (median fee nyata Meridian), bukan whole-deposit.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -143,6 +143,7 @@ export function meteoraPool(p) {
     // payload pool ini), bukan harga agregat pool lain.
     priceSol: basePriceUsd !== null && solPriceUsd
       ? basePriceUsd / solPriceUsd : null,
+    solPriceUsd,
     poolCreatedAtMs: num(p.pool_created_at),
   };
 }
@@ -317,6 +318,31 @@ export function feeAccrual(depositSol, ratePct, dtMin, q, n, binStep, shape = "b
     return { whole: 0, activeBin: 0 };
   const base = depositSol * (ratePct / 100) * (dtMin / 30);
   return { whole: base, activeBin: base * 0.30 }; // kalibrasi fee nyata Meridian 25-30 Des: faktor median 0,296 (n=41 bid_ask)
+}
+
+// Simulasi bin ala playground: fee pool 30m nyata dari datapi Meteora
+// dibagi menurut porsi likuiditas bin aktif kita terhadap activeTVL.
+// Hanya bin aktif yang menghasilkan fee; di luar range fee nol.
+export function feeAccrualBin(pos, snap, dtMin, q) {
+  const shape = pos.flipped ? "ask" : pos.strategy;
+  const above = shape === "ask" ? pos.bins : shape === "spot_two" ? Math.floor(pos.bins / 2) : 0;
+  const qMax = above ? Math.pow(1 + pos.binStep / 10000, above) : 1;
+  const qMin = shape === "ask" ? 1 : binRelPrice(pos.bins - above - 1, pos.binStep);
+  if (dtMin <= 0 || q >= qMax || q < qMin) return null;
+  if (snap.fee30mUsd === null || snap.activeTvl === null ||
+      snap.activeTvl <= 0 || !snap.solPriceUsd) return null;
+  const w = binWeights(pos.bins, shape);
+  let idx;
+  if (q >= 1) idx = (pos.bins - above) + Math.min(above - 1,
+    Math.floor(Math.log(q) / Math.log(1 + pos.binStep / 10000)));
+  else {
+    idx = 0;
+    while (idx < pos.bins - above - 1 && q < binRelPrice(idx, pos.binStep)) idx++;
+  }
+  const ourActiveSol = pos.depositSol * w[idx];
+  const poolActiveSol = snap.activeTvl / snap.solPriceUsd;
+  const poolFeeSol = snap.fee30mUsd / snap.solPriceUsd;
+  return poolFeeSol * (ourActiveSol / (poolActiveSol + ourActiveSol)) * (dtMin / 30);
 }
 
 export function positionPnl(pos, q, cfg = CFG) {
@@ -502,7 +528,9 @@ export async function tick(nowMs = Date.now(), fetcher = fetchJson) {
     const fee = feeAccrual(pos.depositSol, snap.feeRatioPct, dtMin,
       q, pos.bins, pos.binStep, pos.flipped ? "ask" : pos.strategy);
     pos.feeWholeSol += fee.whole;
-    pos.feeActiveBinSol += fee.activeBin;
+    const binFee = feeAccrualBin(pos, snap, dtMin, q);
+    pos.feeActiveBinSol += binFee !== null ? binFee : fee.activeBin;
+    pos.feeModel = binFee !== null ? "bin-datapi" : "kalibrasi";
     pos.lastTickMs = nowMs;
     pos.lastQ = q;
     pos.lastFeeRatioPct = snap.feeRatioPct;
@@ -791,7 +819,7 @@ export function dashboardHtml(state, nowMs = Date.now(), livePrices = new Map())
     "@media(max-width:640px){.kval{font-size:19px}h1{font-size:22px}table{font-size:12px}td,th{padding:7px 5px}}" +
 "</style></head><body><div class=wrap>" +
     "<header><div><h1>Fee Harvester <span>DLMM</span></h1>" +
-    "<div class=sub>Multi-strategy paper trading · Meteora DLMM · fee terkalibrasi 0,30x · harga live, refresh 15 detik</div></div>" +
+    "<div class=sub>Multi-strategy paper trading · Meteora DLMM · fee simulasi bin datapi Meteora · harga live, refresh 15 detik</div></div>" +
     "<div class=badge>PAPER — TANPA UANG</div></header>" +
     (state.stopped ? "<section class=neg><b>STOP:</b> " + esc(state.stopped) + "</section>" : "") +
     (state.verdictNote ? "<section><b>VERDICT:</b> " + esc(state.verdictNote) + "</section>" : "") +
