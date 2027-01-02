@@ -347,7 +347,7 @@ export function exitReason(pos, snap, nowMs, cfg = CFG) {
   const holdMin = (nowMs - pos.openedAtMs) / 60000;
   const pnl = positionPnl(pos, snap.q, cfg);
   if (pnl.netPct <= cfg.stopLossPct) return "stop-loss";
-  if (pos.peakPnlPct >= cfg.trailingTpPct &&
+  if (pos.peakPnlPct >= cfg.trailingArmPct &&
       pnl.netPct <= pos.peakPnlPct - cfg.trailingDropPct)
     return "trailing-tp";
   if (pos.oorAboveSinceMs &&
@@ -908,6 +908,14 @@ export function selfTest() {
   eq("stop loss",
     exitReason(pos, { q: 0.6, feeRatioPct: 0.8 }, 30 * 60000),
     "stop-loss");
+  eq("trailing arm +2% lalu drop 1%",
+    exitReason({ ...pos, peakPnlPct: 2.5 }, { q: 1, feeRatioPct: 0.8 },
+      30 * 60000),
+    "trailing-tp");
+  eq("peak di bawah arm belum trailing",
+    exitReason({ ...pos, peakPnlPct: 1.9 }, { q: 1, feeRatioPct: 0.8 },
+      30 * 60000),
+    null);
   const st = stats([{ netPct: 2 }, { netPct: -1 }, { netPct: 1 }], 0, 86400000);
   eq("stats mean", st.meanPct, 2 / 3);
   eq("stats PF", st.profitFactor, 3);
